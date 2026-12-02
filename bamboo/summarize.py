@@ -1,0 +1,157 @@
+"""Resumen con Ollama: trocea la transcripción para que quepa en el contexto, resume y une."""
+
+import json
+import re
+import urllib.error
+import urllib.request
+
+from bamboo import config
+from bamboo.speakers import mmss
+
+CARACTERES_POR_TOKEN = 3  # a la baja (medido: ~4,2) para no pasarse nunca del contexto
+RESERVA_SALIDA_TOKENS = 2048
+CONECTORES = {"a", "con", "de", "del", "e", "el", "en", "la", "las", "los", "o", "para", "por", "un", "una", "y"}
+
+
+def lineas_de_turnos(turnos: list[dict], hablantes: dict) -> list[str]:
+    lineas = []
+    for t in turnos:
+        h = hablantes[t["hablante_id"]]
+        if h["rol"] == "profesor":
+            etiqueta = f"PROFESOR ({h['nombre']})"
+        else:
+            etiqueta = f"[PREGUNTA DE ALUMNO] ({h['nombre']})"
+        texto = " ".join(s["texto"] for s in t["segmentos"])
+        lineas.append(f"[{mmss(t['inicio_s'])}] {etiqueta}: {texto}")
+    return lineas
+
+
+def _partir(linea: str, maximo: int) -> list[str]:
+    """Una línea demasiado larga se parte por frases (y a lo bruto si una frase no cabe)."""
+    trozos = [""]
+    for frase in re.split(r"(?<=[.!?…])\s+", linea):
+        if len(frase) > maximo:
+            trozos += [frase[i:i + maximo] for i in range(0, len(frase), maximo)]
+        elif len(trozos[-1]) + len(frase) + 1 > maximo:
+            trozos.append(frase)
+        else:
+            trozos[-1] = f"{trozos[-1]} {frase}".strip()
+    return [t for t in trozos if t]
+
+
+def trocear(lineas: list[str], presupuesto_tokens: int) -> list[str]:
+    """Agrupa líneas en trozos que caben en el presupuesto, cortando entre líneas."""
+    maximo = presupuesto_tokens * CARACTERES_POR_TOKEN
+    trozos: list[str] = []
+    actual = ""
+    for linea in lineas:
+        for parte in (_partir(linea, maximo) if len(linea) > maximo else [linea]):
+            if actual and len(actual) + len(parte) + 1 > maximo:
+                trozos.append(actual)
+                actual = ""
+            actual = f"{actual}\n{parte}" if actual else parte
+    if actual:
+        trozos.append(actual)
+    return trozos
+
+
+def _llamar(cuerpo: dict) -> dict:
+    peticion = urllib.request.Request(f"{config.OLLAMA_URL}/api/generate", data=json.dumps(cuerpo).encode(),
+                                      headers={"Content-Type": "application/json"})
+    modelo = cuerpo["model"]
+    try:
+        with urllib.request.urlopen(peticion, timeout=900) as respuesta:
+            return json.load(respuesta)
+    except urllib.error.HTTPError as e:
+        detalle = e.read().decode(errors="replace")
+        if e.code == 404:
+            raise config.ErrorBamboo(f"No está descargado el modelo {modelo} (ollama pull {modelo}).") from e
+        raise config.ErrorBamboo(f"Ollama devolvió un error {e.code}: {detalle[:200]}") from e
+    except TimeoutError as e:
+        raise config.ErrorBamboo("Ollama tardó demasiado en responder.") from e
+    except urllib.error.URLError as e:
+        raise config.ErrorBamboo("Ollama no está arrancado (systemctl start ollama).") from e
+
+
+def _generar(prompt: str, keep_alive) -> str:
+    r = _llamar({"model": config.obligatorio("OLLAMA_MODEL"), "prompt": prompt, "stream": False, "think": False,
+                 "keep_alive": keep_alive,
+                 "options": {"num_ctx": config.OLLAMA_NUM_CTX, "temperature": 0.3}})
+    texto = re.sub(r"<think>.*?</think>", "", r.get("response", ""), flags=re.S).strip()
+    if not texto:
+        raise config.ErrorBamboo("Ollama devolvió una respuesta vacía.")
+    return texto
+
+
+def _prompt(nombre: str, **valores) -> str:
+    """Se lee del disco cada vez, para poder editar los prompts sin reiniciar nada."""
+    texto = (config.PROMPTS_DIR / f"{nombre}.txt").read_text(encoding="utf-8")
+    for clave, v in valores.items():
+        texto = texto.replace("{{" + clave + "}}", v)
+    return texto
+
+
+def descargar_modelo() -> None:
+    """Saca el modelo de la GPU. Si Ollama no responde no hay nada que liberar."""
+    try:
+        _llamar({"model": config.OLLAMA_MODEL, "keep_alive": 0})
+    except config.ErrorBamboo:
+        pass
+
+
+def liberar_gpu() -> None:
+    """Descarga cualquier modelo que Ollama tenga cargado, para dejar la VRAM a la transcripción."""
+    try:
+        with urllib.request.urlopen(f"{config.OLLAMA_URL}/api/ps", timeout=10) as r:
+            cargados = json.load(r).get("models", [])
+        for m in cargados:
+            _llamar({"model": m["name"], "keep_alive": 0})
+    except (OSError, config.ErrorBamboo):
+        pass  # sin Ollama no hay nada cargado
+
+
+def quitar_secciones_vacias(md: str) -> str:
+    """Los modelos pequeños rellenan a veces las secciones vacías pese al prompt."""
+    secciones = re.split(r"(?m)^(?=## )", md)
+    def vacia(seccion: str) -> bool:
+        cuerpo = seccion.partition("\n")[2].strip(" \n*_()-.")
+        # estricto a propósito: nunca debe comerse un aviso real que empiece por "No..."
+        entre_parentesis = re.fullmatch(r"[*_]*\([^\n]*\)[*_.]*", seccion.partition("\n")[2].strip(" \n-"))
+        return seccion.startswith("## ") and bool(
+            not cuerpo or entre_parentesis or re.fullmatch(r"(?i)no [^\n]*\btranscripción\b[^\n]*", cuerpo))
+    return "".join(s for s in secciones if not vacia(s)).strip()
+
+
+def resumir(lineas: list[str]) -> str:
+    presupuesto = config.OLLAMA_NUM_CTX - RESERVA_SALIDA_TOKENS - len(_prompt("resumen")) // CARACTERES_POR_TOKEN
+    partes = [_generar(_prompt("resumen", transcripcion=trozo), "2m")
+              for trozo in trocear(lineas, presupuesto)]
+    while len(partes) > 1:
+        grupos = trocear_partes(partes, presupuesto)
+        partes = [_generar(_prompt("unir", resumenes="\n\n---\n\n".join(g)), "2m") if len(g) > 1
+                  else g[0] for g in grupos]
+    return quitar_secciones_vacias(partes[0])
+
+
+def trocear_partes(partes: list[str], presupuesto_tokens: int) -> list[list[str]]:
+    """Agrupa resúmenes parciales; cada grupo lleva al menos dos para que la unión siempre avance."""
+    maximo = presupuesto_tokens * CARACTERES_POR_TOKEN
+    grupos: list[list[str]] = [[]]
+    for parte in partes:
+        if len(grupos[-1]) >= 2 and sum(map(len, grupos[-1])) + len(parte) > maximo:
+            grupos.append([])
+        grupos[-1].append(parte)
+    return grupos
+
+
+def limpiar_titulo(texto: str) -> str:
+    primera = next((l for l in texto.splitlines() if l.strip()), "")
+    palabras = primera.strip().lstrip("# ").strip("\"'«»“”*. ").split()
+    palabras = palabras[:8]
+    while len(palabras) > 1 and palabras[-1].lower() in CONECTORES:  # que el recorte no deje "... para"
+        palabras.pop()
+    return " ".join(palabras).rstrip(".,;:")
+
+
+def titulo(resumen_md: str) -> str:
+    return limpiar_titulo(_generar(_prompt("titulo", resumenes=resumen_md), 0))

@@ -463,22 +463,22 @@ def trocear(lineas: list[str], presupuesto_tokens: int) -> list[list[str]]
     """Parte en trozos que caben en el presupuesto, cortando SOLO entre líneas (turnos).
     Un turno más largo que el presupuesto se parte por frases."""
 
-def resumir(lineas, idioma) -> str
+def resumir(lineas) -> str
     """presupuesto = OLLAMA_NUM_CTX - tokens(prompt) - RESERVA_SALIDA_TOKENS
     1 trozo → resumen.txt directo.
     N trozos → resumen.txt por trozo ("parte i de N") → unir.txt con todos los parciales."""
 
-def titulo(resumen_md, idioma) -> str
+def titulo(resumen_md) -> str
     """titulo.txt → limpiar comillas/punto final, recortar a 8 palabras."""
 ```
 
 ### 6.4 Prompts (`bamboo/prompts/*.txt`)
 
-- Marcadores `{{idioma}}`, `{{transcripcion}}`, `{{parte}}`, `{{resumenes}}`, sustituidos con
+- Marcadores `{{transcripcion}}`, `{{parte}}`, `{{resumenes}}`, sustituidos con
   `str.replace` (no `str.format`: el texto puede llevar llaves).
 - `resumen.txt` debe decir explícitamente: las líneas `[PREGUNTA DE ALUMNO]` son **solo contexto**;
   secciones del SPEC §6 en ese orden; **omitir las vacías**; **no perder nunca avisos** de exámenes,
-  entregas y fechas; no inventar nada que no esté en la transcripción; salida en Markdown en `{{idioma}}`.
+  entregas y fechas; no inventar nada que no esté en la transcripción; salida en Markdown **siempre en español** (D17).
 - Se leen del disco en cada llamada: retocar el prompt no requiere reiniciar el servidor.
 
 ---
@@ -730,6 +730,16 @@ donde difieran del SPEC, mandan estas (no hace falta volver a preguntar).
 | # | Fecha | Decisión | Motivo |
 |---|---|---|---|
 | D9 | 2026-12-02 | `torch~=2.8.0` (cu128), `torchvision~=0.23.0` y `whisperx>=3.8.6,<3.9` fijados en `pyproject.toml` | sin fijarlos, la resolución elegía torch 2.11 con un whisperx 3.7 antiguo; `torchvision` hay que declararlo para que salga del índice cu128 |
+| D10 | 2026-12-02 | Telemetría de pyannote desactivada (`PYANNOTE_METRICS_ENABLED=0`) en el proceso de transcripción | viene activada y enviaría datos de cada audio (duración, número de voces) a `otel.pyannote.ai`; la app es 100 % local |
+| D11 | 2026-12-02 | El hijo guarda su stdout para las líneas `@estado` y redirige el resto a stderr | WhisperX y torch escriben en stdout |
+| D12 | 2026-12-02 | ffmpeg/ffprobe solo con protocolo `file` y contenedores de audio en lista blanca | un archivo subido que en realidad sea una lista de reproducción no puede hacer leer otros archivos |
+| D13 | 2026-12-02 | Antes de transcribir se descargan de la GPU los modelos que Ollama tenga cargados | 8 GB no dan para ambos |
+| D14 | 2026-12-02 | Las variables de entorno reales mandan sobre `.env` | permite probar fallos (`OLLAMA_URL=...`) sin tocar el archivo |
+| D15 | 2026-12-02 | Se filtran las secciones del resumen que el modelo rellena con "(vacío)"; el título se limita a 8 palabras sin acabar en preposición | `qwen3.5:4b` no siempre obedece el prompt |
+| D16 | 2026-12-02 | Idiomas de clase: **español (principal), catalán e inglés** (requisito de Oleg). Van por asignatura; añadir uno = una entrada en `config.IDIOMAS`. La interfaz se queda solo en español. El alineado solo se salta si el idioma no tiene modelo; si lo tiene y no carga, la grabación queda en `error` | más idiomas en el futuro; por D3 una transcripción sin alinear no se repetiría |
+| D17 | 2026-12-02 | El resumen y el título van **siempre en español** (decisión de Oleg; cambia SPEC §6) | entiende mejor los apuntes |
+| D18 | 2026-12-02 | Modelo de resumen: `huihui_ai/qwen3.5-abliterated:9b` (elegido por Oleg) | conserva mejor los avisos que `qwen3.5:4b` |
+| D19 | 2026-12-02 | `DISABLE_SAFETENSORS_CONVERSION=true` en el proceso de transcripción | `transformers` bajaba una segunda copia del modelo catalán (1,26 GB de más) |
 
 ### Fase 0: verificado en la máquina (2026-12-02)
 
@@ -762,3 +772,31 @@ donde difieran del SPEC, mandan estas (no hace falta volver a preguntar).
   `ffmpeg` de consola y pasa el audio en memoria, así que no debería afectar. **Pendiente** confirmarlo separando voces.
 - Descargas en la primera ejecución: Whisper (`mobiuslabsgmbh/faster-whisper-large-v3-turbo`), alineado en español
   (`VOXPOPULI_ASR_BASE_10K_ES` de torchaudio) y `punkt_tab` de nltk.
+
+### Fase 1: verificado en la máquina (2026-12-02)
+
+- Voz real (1,5 min, `.m4a`): todos los estados hasta `listo` en 27 s. Voz sintética de 2 personas: profesor y alumno bien separados.
+- Los 9 formatos admitidos pasan ffprobe y la conversión; un `.m4a` de bytes aleatorios y una lista de reproducción disfrazada se rechazan.
+- Ollama caído o modelo inexistente: `error` legible; `--id N` reintenta sin re-transcribir y conserva los nombres de hablantes.
+- Ctrl+C a mitad: `error`, sin procesos huérfanos. Tras cada ejecución: VRAM ~13 MiB, `ollama ps` vacío, `data/tmp/` vacío.
+- **Calidad del resumen (incumple a veces el SPEC):** audio sintético de 31 s con un aviso de examen, 3 pasadas
+  sobre 2 grabaciones. `qwen3.5:4b`: el aviso quedó en "Avisos del profesor" en 2 de 6 (en las otras solo aparece
+  en el resumen o los puntos clave) y a veces entran allí cosas que no son avisos.
+  `huihui_ai/qwen3.5-abliterated:9b`: 6 de 6. Muestra pequeña; repetir con clase real. Elegido el 9B (D18).
+- `HF_TOKEN` inválido: con los modelos ya en caché la transcripción funciona igualmente (el token solo importa al descargar).
+- Pendiente: ~10 min de clase real con varias voces (tiempo y VRAM máxima); catalán real (ver "Idiomas").
+- Para la Fase 2: al apagar el servidor hay que terminar el proceso hijo (un SIGTERM al padre aún lo dejaría vivo).
+
+- **Fase 1 cerrada por Oleg el 2026-12-02** (incluye idiomas, D16-D19).
+
+### Idiomas: verificado (2026-12-02)
+
+- Modelos de alineado descargados con OK de Oleg: catalán 1,26 GB, inglés 378 MB.
+- Extremo a extremo con voz sintética (espeak-ng, 30 s, 2 voces) en catalán e inglés: 2 hablantes bien separados,
+  resumen en español. VRAM máxima 3,7 GB (la separación de voces; el alineado catalán llega a 2,8 GB).
+- Inglés: transcripción correcta. Catalán: **mala** con la voz robótica (el aula "204" salió ilegible y el resumen
+  llegó a escribir "Aula 4"). Con voz sintética no se puede juzgar: hay que probar catalán real.
+- El 9B copiaba al resumen el ejemplo "esto entra" del prompt como si lo hubiera dicho el profesor; quitado.
+  Después, aviso de examen en su sección en 6 de 6, aunque aún añade a veces algún matiz que no se dijo.
+- Una grabación procesada con el idioma equivocado no se arregla con `--id N` (D3). Una clase que mezcle
+  castellano y catalán se transcribe forzando un solo idioma.

@@ -8,6 +8,7 @@ La primera ejecución descarga los modelos, así que su tiempo no es representat
 
 import argparse
 import gc
+import os
 import subprocess
 import threading
 import time
@@ -70,6 +71,9 @@ def main():
     compute = env.get("WHISPER_COMPUTE") or "int8_float16"
     batch = int(env.get("WHISPER_BATCH") or 8)
     token = env.get("HF_TOKEN")
+
+    os.environ["PYANNOTE_METRICS_ENABLED"] = "0"  # pyannote trae la telemetría activada
+    os.environ["DISABLE_SAFETENSORS_CONVERSION"] = "true"  # evita una segunda copia de 1,2 GB del modelo catalán
 
     import torch
     import whisperx

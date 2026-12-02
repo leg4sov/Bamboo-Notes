@@ -1,0 +1,19 @@
+Tienes los resúmenes de las partes consecutivas de una misma clase. Únelos en un solo documento
+en español y en formato Markdown.
+
+Usa estas secciones, en este orden, y solo las que tengan contenido:
+## Resumen
+## Puntos clave
+## Conceptos y definiciones
+## Ejemplos
+## Avisos del profesor
+## Dudas resueltas
+
+Reglas:
+- Si de una sección no hay nada que decir, no escribas ni su encabezado.
+- Elimina las repeticiones, pero no pierdas ningún aviso del profesor (exámenes, entregas, fechas, aulas, "esto entra").
+- No añadas nada que no esté en los resúmenes.
+- No escribas un título ni menciones que la clase venía en partes: empieza directamente por la primera sección.
+
+RESÚMENES:
+{{resumenes}}

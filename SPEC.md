@@ -85,7 +85,9 @@ Si algo falla, el audio original **nunca se borra** y se puede reintentar desde 
 - Entrada: transcripción con cada fragmento etiquetado. Las intervenciones de alumnos van marcadas
   como `[PREGUNTA DE ALUMNO]` y el prompt dice que son **solo contexto** para entender las respuestas.
 - Si la transcripción no cabe en el contexto del modelo: resumir por trozos y luego unir los resúmenes.
-- Salida en el idioma de la clase, en Markdown, con estas secciones (omitir las vacías):
+- Idiomas de clase: **español (principal), catalán e inglés**; se podrán añadir más.
+- Salida **siempre en español** (la transcripción queda en el idioma de la clase), en Markdown, con estas
+  secciones (omitir las vacías):
   - **Resumen** (un párrafo)
   - **Puntos clave**
   - **Conceptos y definiciones**

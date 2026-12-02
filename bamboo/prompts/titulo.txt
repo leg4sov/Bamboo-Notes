@@ -1,0 +1,5 @@
+Escribe un título para esta clase en español, de entre 3 y 7 palabras. Tiene que ser una expresión completa.
+Responde solo con el título, en una línea, sin comillas ni punto final.
+
+RESUMEN:
+{{resumenes}}
