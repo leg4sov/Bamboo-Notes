@@ -1,0 +1,764 @@
+# Bamboo Notes — Plan de implementación (v1)
+
+> **Para el modelo que construye (Sonnet):** `SPEC.md` es la fuente de verdad de *qué* hay que hacer.
+> Este documento dice *cómo* está organizado el código. Si algo aquí contradice a `SPEC.md`,
+> para y pregunta, salvo las decisiones aprobadas de §12, que mandan sobre el SPEC. Implementa **solo la fase que se te pida** (§10) y pide OK antes de empezarla.
+> Si durante la construcción cambias una decisión de este plan, apúntala en §12 (Registro de decisiones).
+
+Leyenda: **[VERIFICAR]** = no es un hecho comprobado; hay que confirmarlo en la máquina antes de construir encima.
+
+---
+
+## 0. Principios de construcción
+
+- **Pocos archivos, sin abstracciones**: nada de clases "por si acaso", ni capas repository/service, ni ORM.
+  Funciones sueltas en módulos pequeños. Tope orientativo: **≤ 12 módulos Python** en `bamboo/`.
+- **Dependencias Python**: `whisperx` (arrastra torch, faster-whisper, pyannote), `fastapi`, `uvicorn`,
+  `jinja2`, `markdown`. Nada más sin preguntar. Todo lo demás con la librería estándar
+  (`sqlite3`, `subprocess`, `urllib.request`, `hmac`, `queue`, `threading`, `json`).
+- **Nada del §12 del SPEC** (Obsidian, búsqueda, chat, etc.). Ni ganchos ni carpetas vacías para ello.
+- **Importaciones pesadas perezosas**: `whisperx`/`torch` solo se importan dentro de `bamboo/transcribe.py`,
+  que se ejecuta en un proceso aparte (§4). El servidor web y los tests **nunca** importan torch.
+- **Lógica pura separada de E/S**: la detección del profesor, el plegado, los avisos de unión, los colores
+  y el troceado del resumen son funciones puras (entran listas/dicts, salen listas/dicts) para poder
+  testearlas sin GPU ni base de datos.
+- **Rutas de archivos**: siempre construidas desde `config.DATA_DIR` + UUID. Nunca con texto del usuario.
+- **Subprocesos**: siempre `subprocess.run([...lista...])`, nunca `shell=True`.
+
+---
+
+## 1. Árbol de archivos
+
+```
+bamboo_notes/
+├── SPEC.md                    # qué (no tocar sin preguntar)
+├── PLAN.md                    # cómo (este documento)
+├── README.md                  # instalar, arrancar, usar (corto)
+├── pyproject.toml             # proyecto uv: deps + índice de PyTorch cu128
+├── .env.example               # plantilla de variables (sin secretos)
+├── .env                       # secretos reales (gitignored)
+├── .gitignore                 # .env, data/, .venv/, __pycache__/
+├── bamboo/
+│   ├── __init__.py            # vacío
+│   ├── config.py              # lee .env + constantes globales (rutas, límites, paleta)
+│   ├── db.py                  # conexión SQLite, migraciones, consultas
+│   ├── migraciones/
+│   │   └── 001_inicial.sql    # esquema inicial (§2)
+│   ├── audio.py               # ffprobe (validar + duración) y ffmpeg (→ WAV 16 kHz mono)
+│   ├── transcribe.py          # PROCESO HIJO: WhisperX + alineado + pyannote → JSON
+│   ├── speakers.py            # lógica pura: turnos, profesor, colores, plegado, avisos, min/max hablantes
+│   ├── summarize.py           # Ollama por HTTP: troceado, resumen, unión, título
+│   ├── notes.py               # escribe/renombra/borra el .md en data/notas/
+│   ├── pipeline.py            # run(grabacion_id): orquesta los pasos y los estados + CLI (Fase 1)
+│   ├── worker.py              # hilo único con queue.Queue + recuperación al arrancar
+│   ├── web.py                 # FastAPI: auth, rutas, plantillas
+│   ├── prompts/
+│   │   ├── resumen.txt        # prompt principal (y de cada trozo)
+│   │   ├── unir.txt           # prompt para unir resúmenes parciales
+│   │   └── titulo.txt         # prompt del título corto
+│   ├── templates/
+│   │   ├── base.html          # <head>, variables CSS, logo, navegación
+│   │   ├── login.html
+│   │   ├── subir.html         # móvil
+│   │   ├── panel.html         # barra lateral + lista
+│   │   ├── grabacion.html     # vista de una grabación (pestañas)
+│   │   └── asignatura.html    # ajustes de asignatura
+│   └── static/
+│       ├── style.css          # TODA la paleta como variables CSS, claro/oscuro
+│       ├── subir.js           # XHR con progreso + sondeo de "últimas 5"
+│       ├── grabacion.js       # pestañas, saltar en el audio, muestra ▶, sondeo de estado
+│       ├── logo.svg           # hoja/caña de bambú (también favicon)
+│       ├── icon-192.png, icon-512.png   # Fase 5 (instalación como web app)
+│       └── manifest.webmanifest         # Fase 5
+├── scripts/
+│   └── fase0_prueba.py        # Fase 0: transcribe+separa un audio y mide tiempo y VRAM máx.
+├── tests/
+│   └── test_logica.py         # asserts sobre funciones puras (§9)
+├── packaging/                 # Fase 5
+│   ├── bamboo.service         # unidad systemd --user
+│   ├── bamboo-notes.sh        # arranca el servicio si hace falta y abre el panel
+│   └── bamboo-notes.desktop   # lanzador de GNOME
+└── data/                      # gitignored, se crea solo
+    ├── app.db
+    ├── audio/<uuid>.<ext>     # originales (nunca se borran salvo "borrar grabación")
+    ├── tmp/                   # WAV y JSON intermedios (se borran al terminar)
+    └── notas/<asignatura>/<AAAA-MM-DD> - <título>.md
+```
+
+---
+
+## 2. Base de datos (SQLite)
+
+### 2.1 Conexión (`db.py`)
+
+- **Una conexión por operación** (SQLite y los hilos no se llevan bien compartiendo conexión):
+
+```python
+@contextmanager
+def conectar():
+    con = sqlite3.connect(config.DB_PATH, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")      # por conexión, no es persistente
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+```
+
+- `init()` (al arrancar web y CLI): crea `data/`, activa `PRAGMA journal_mode = WAL` (lectores y el
+  hilo de trabajo no se bloquean entre sí) y aplica migraciones.
+- **Migraciones mínimas** (habrá cambios futuros y `app.db` tendrá datos reales que no se pueden perder):
+  archivos `migraciones/NNN_nombre.sql`; `init()` lee `PRAGMA user_version`, ejecuta en orden los de número
+  mayor con `executescript` y actualiza `user_version`. Sin librería de migraciones.
+
+### 2.2 Esquema (`001_inicial.sql`)
+
+Cambios respecto a la tabla orientativa del SPEC §10 (huecos que había que cerrar):
+`uuid`/`ext` (dónde está el audio), `titulo_auto`, `resumen_md`, `nota_path`.
+
+```sql
+CREATE TABLE asignaturas (
+    id           INTEGER PRIMARY KEY,
+    nombre       TEXT NOT NULL UNIQUE,
+    color        TEXT NOT NULL,              -- token de paleta: 'pizarra', 'ocre', ... (no hex)
+    idioma       TEXT NOT NULL DEFAULT 'es', -- código ISO para Whisper y para el resumen
+    vocabulario  TEXT NOT NULL DEFAULT ''    -- "OSI, TCP, VLAN, subred" → initial_prompt
+);
+
+CREATE TABLE grabaciones (
+    id             INTEGER PRIMARY KEY,
+    uuid           TEXT NOT NULL UNIQUE,     -- nombre del archivo en data/audio/
+    ext            TEXT NOT NULL,            -- extensión validada contra lista blanca
+    asignatura_id  INTEGER NOT NULL REFERENCES asignaturas(id),
+    titulo         TEXT,                     -- NULL hasta que lo pongo yo o lo genera Ollama
+    titulo_auto    INTEGER NOT NULL DEFAULT 0, -- 1 si lo generó Ollama (se puede regenerar)
+    fecha          TEXT NOT NULL,            -- 'AAAA-MM-DD' (fecha de la clase)
+    duracion_s     REAL,                     -- de ffprobe al subir
+    n_personas     INTEGER,                  -- opcional, del formulario
+    estado         TEXT NOT NULL DEFAULT 'en_cola'
+                   CHECK (estado IN ('en_cola','convirtiendo','transcribiendo',
+                                     'separando_voces','resumiendo','listo','error')),
+    error          TEXT,                     -- mensaje legible (§4.4)
+    resumen_md     TEXT,                     -- el resumen vive en la BD; el .md es una exportación
+    nota_path      TEXT,                     -- ruta relativa a data/ del .md actual
+    creada_en      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE hablantes (
+    id            INTEGER PRIMARY KEY,
+    grabacion_id  INTEGER NOT NULL REFERENCES grabaciones(id) ON DELETE CASCADE,
+    etiqueta      TEXT NOT NULL,             -- 'SPEAKER_00' o 'DESCONOCIDO'
+    nombre        TEXT NOT NULL,             -- editable; por defecto 'Profesor' / 'Hablante 2'...
+    rol           TEXT NOT NULL CHECK (rol IN ('profesor','alumno','otro')),
+    color         TEXT NOT NULL,             -- token de paleta (el profesor se pinta en verde por rol)
+    UNIQUE (grabacion_id, etiqueta)
+);
+
+CREATE TABLE segmentos (
+    id            INTEGER PRIMARY KEY,
+    grabacion_id  INTEGER NOT NULL REFERENCES grabaciones(id) ON DELETE CASCADE,
+    hablante_id   INTEGER NOT NULL REFERENCES hablantes(id),
+    inicio_s      REAL NOT NULL,
+    fin_s         REAL NOT NULL,
+    texto         TEXT NOT NULL
+);
+
+CREATE INDEX idx_segmentos_grabacion ON segmentos (grabacion_id, inicio_s);
+CREATE INDEX idx_grabaciones_fecha   ON grabaciones (fecha DESC);
+```
+
+Decisiones:
+- **Color como token, no como hex**: el CSS define cada token para claro y oscuro. Así el modo oscuro
+  funciona sin tocar la BD. El color mostrado del profesor sale de `rol='profesor'` (siempre verde bambú),
+  el `color` guardado se usa si deja de ser profesor.
+- **Varios profesores permitidos** (no hay restricción): si uno une o marca mal, se corrige en el panel.
+- **Unir hablantes** = `UPDATE segmentos SET hablante_id = destino WHERE hablante_id = origen` +
+  `DELETE` del origen, en una transacción. Si el origen era profesor, el destino pasa a profesor.
+
+---
+
+## 3. Configuración (`config.py`)
+
+### 3.1 Variables de `.env` (parser de ~10 líneas, sin `python-dotenv`)
+
+| Variable | Ejemplo / defecto | Para qué |
+|---|---|---|
+| `BAMBOO_PASSWORD` | (obligatoria) | contraseña única de acceso |
+| `BAMBOO_SECRET` | (obligatoria, 32+ bytes aleatorios: `openssl rand -hex 32`) | firmar la cookie |
+| `HF_TOKEN` | (obligatoria) | modelos de pyannote |
+| `OLLAMA_URL` | `http://localhost:11434` | |
+| `OLLAMA_MODEL` | (se decide en Fase 0) | |
+| `OLLAMA_NUM_CTX` | `16384` | **se pasa siempre explícito** (ver §6) |
+| `WHISPER_MODEL` | `large-v3-turbo` | |
+| `WHISPER_COMPUTE` | `int8_float16` | bajar a `int8` si falta VRAM |
+| `WHISPER_BATCH` | `8` | bajar a 4 o 2 si hay OOM |
+
+"Obligatoria" significa obligatoria **para quien la usa**, no para importar `config`:
+- la web comprueba `BAMBOO_PASSWORD` y `BAMBOO_SECRET` al arrancar;
+- el paso de transcripción comprueba `HF_TOKEN` antes de lanzar el hijo;
+- el paso de resumen comprueba `OLLAMA_MODEL`.
+
+Así la CLI de Fase 1 y el proceso hijo funcionan sin la contraseña de la web. El error siempre es claro
+("Falta HF_TOKEN en .env") y sale antes de empezar el trabajo, no a mitad.
+
+### 3.2 Constantes (en código, al principio de cada módulo que las usa)
+
+```python
+# config.py
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+MAX_SUBIDA_BYTES = 500 * 1024 * 1024
+EXTENSIONES_AUDIO = {"m4a", "mp3", "wav", "ogg", "opus", "aac", "flac", "webm", "mp4"}
+PALETA = ["pizarra", "ocre", "terracota", "ciruela", "turquesa", "gris"]  # 6 tokens, orden fijo
+
+# speakers.py
+PLEGAR_SI_TURNO_MENOS_DE_S = 20    # turnos de no-profesor < 20 s → plegados
+AVISO_TURNO_DESDE_S = 20           # no-profesor con un turno >= 20 s → "¿es también el profesor?"
+AVISO_TOTAL_MAS_DE_S = 60          # ... o con > 60 s en total
+MUESTRA_N_FRAGMENTOS = 3           # ▶ reproduce los 3 segmentos más largos
+```
+
+---
+
+## 4. Procesado (pipeline + worker)
+
+### 4.1 Máquina de estados
+
+```
+            subida / CLI
+                 │
+                 ▼
+            ┌─en_cola─┐◄──────────── reintentar / regenerar resumen (desde listo o error)
+            │         │◄──────────── arranque del servidor (si estaba a medias)
+            ▼
+  ¿hay segmentos en BD? ──sí──────────────────────────┐
+            │ no                                      │
+            ▼                                         │
+      convirtiendo  (ffmpeg → data/tmp/<uuid>.wav)    │
+            ▼                                         │
+      transcribiendo  (WhisperX + alineado)           │   proceso hijo,
+            ▼                                         │   ver 4.3
+      separando_voces (pyannote + asignar hablantes)  │
+            ▼                                         │
+   [guardar hablantes+segmentos en 1 transacción]     │
+            ▼                                         ▼
+      resumiendo  (Ollama: resumen [+ título si no hay o es auto]) → escribir .md
+            ▼
+          listo
+
+  Cualquier excepción → error (mensaje legible). El audio original nunca se borra.
+```
+
+**Regla clave que simplifica todo:** *si la grabación ya tiene segmentos en la BD, se salta la
+transcripción y se va directo a `resumiendo`.* Con esto:
+- **Reintentar** tras un fallo en el resumen no re-transcribe (ni pierde nombres de hablantes).
+- **Regenerar resumen** = poner `en_cola` y encolar. Mismo camino, sin tipos de trabajo distintos.
+- Los segmentos se insertan **en una sola transacción**: o están todos o no está ninguno.
+- (Re-transcribir desde cero no está en el SPEC → no existe. Si hiciera falta: borrar segmentos y reintentar.)
+
+**Título:** se genera si `titulo IS NULL` o `titulo_auto = 1`. Si lo escribí yo, nunca se pisa.
+
+### 4.2 `pipeline.py`
+
+```python
+def run(grabacion_id: int) -> None
+    """Ejecuta los pasos pendientes, actualizando 'estado' en la BD.
+    Captura excepciones: estado='error', error=mensaje_legible(e). Borra data/tmp/<uuid>.* en finally."""
+
+def crear_grabacion(ruta_origen: Path, asignatura: str, fecha: str,
+                    titulo: str | None, n_personas: int | None, mover: bool) -> int
+    """Valida con audio.probar(), copia/mueve a data/audio/<uuid>.<ext>, crea la asignatura si no existe,
+    inserta la fila. La usan la CLI (copia) y la subida web (mueve el .part)."""
+
+def main() -> None   # python -m bamboo.pipeline audio.m4a --asignatura Redes [--fecha AAAA-MM-DD]
+                     #   [--titulo T] [--personas N] [--json salida.json]
+                     # python -m bamboo.pipeline --id N      (reprocesa una grabación existente)
+    """Fase 1: crear_grabacion + run() en primer plano, imprime estados y la ruta del .md.
+    --json vuelca los segmentos con hablantes (el 'JSON' del SPEC Fase 1).
+    --id N: run(N) sobre una grabación ya creada (para probar reintentos sin panel)."""
+```
+
+Pasos internos (funciones privadas en el mismo archivo, sin clases):
+1. `_estado(id, estado)` → `UPDATE grabaciones SET estado=?, error=NULL`.
+2. `audio.a_wav(origen, destino)`.
+3. `_transcribir(id, wav, idioma, vocabulario, n_personas)` → lanza el proceso hijo (4.3), va
+   actualizando el estado según lo que imprime, lee el JSON resultante.
+4. `speakers.construir_hablantes(segmentos)` → filas de hablantes con rol/nombre/color; insertar todo.
+5. `summarize.resumir(...)` / `summarize.titulo(...)` → guardar `resumen_md`, `titulo`.
+6. `notes.escribir(id)`.
+
+### 4.3 Transcripción en proceso hijo (`transcribe.py`) — **cambio respecto al SPEC §2, aprobado (D1)**
+
+El SPEC pide liberar la GPU con `del` + `gc.collect()` + `torch.cuda.empty_cache()`. Eso libera los
+modelos, pero **el contexto CUDA del proceso se queda reservado** (~300-500 MB) mientras viva el
+servidor, y un fallo nativo (OOM de CTranslate2, segfault) tumbaría la web entera.
+**Propuesta:** la parte de GPU se ejecuta como `python -m bamboo.transcribe` en un subproceso.
+Al terminar el proceso, el sistema libera **toda** la VRAM; si revienta, solo falla ese trabajo.
+Dentro del hijo se mantiene igualmente el "un modelo cada vez" con `del`/`gc`/`empty_cache`
+(8 GB no dan para tener Whisper y pyannote cargados a la vez).
+
+Contrato del hijo (sin acceso a la BD, solo archivos y stdout):
+
+```
+python -m bamboo.transcribe --wav data/tmp/<uuid>.wav --salida data/tmp/<uuid>.json
+       --idioma es [--vocabulario "OSI, TCP"] [--min-hablantes N --max-hablantes M]
+
+stdout: SOLO líneas "@estado transcribiendo" / "@estado separando_voces" (el padre las lee con Popen)
+stderr: redirigido a un archivo data/tmp/<uuid>.log (NO a un PIPE)
+salida JSON: {"segmentos": [{"inicio": 0.0, "fin": 4.2, "texto": "...", "hablante": "SPEAKER_00"}, ...]}
+código de salida ≠ 0 → el padre lee las últimas ~20 líneas de <uuid>.log para el mensaje de error
+```
+
+**Ojo con el bloqueo de tuberías:** WhisperX y pyannote escriben muchísimo en stderr (avisos, barras tqdm).
+Si stderr fuera un `PIPE` que nadie vacía, al llenarse (~64 KB) el hijo se queda bloqueado para siempre.
+Por eso stderr va a un archivo y stdout solo lleva las líneas `@estado`.
+
+**Timeout aparte:** el bucle `for linea in proc.stdout` no tiene timeout propio. Usar un
+`threading.Timer(limite, proc.kill)` que se cancela al terminar el hijo.
+
+Esqueleto (la API exacta es **[VERIFICAR]** con la versión instalada de WhisperX):
+
+```python
+def main():
+    import gc, torch, whisperx           # importación perezosa: solo aquí
+    audio = whisperx.load_audio(wav)
+
+    print("@estado transcribiendo", flush=True)
+    modelo = whisperx.load_model(WHISPER_MODEL, "cuda", compute_type=WHISPER_COMPUTE,
+                                 language=idioma, asr_options={"initial_prompt": vocabulario or None})
+    res = modelo.transcribe(audio, batch_size=WHISPER_BATCH, language=idioma)
+    _liberar(modelo)
+
+    try:   # el modelo de alineado puede no existir para algún idioma → seguir sin alinear
+        m_al, meta = whisperx.load_align_model(language_code=idioma, device="cuda")
+        res = whisperx.align(res["segments"], m_al, meta, audio, "cuda", return_char_alignments=False)
+        _liberar(m_al)
+    except ...: avisar por stderr y continuar
+
+    print("@estado separando_voces", flush=True)
+    diar = DiarizationPipeline(token=HF_TOKEN, device="cuda")   # ruta/argumento cambian entre versiones
+    turnos = diar(audio, min_speakers=..., max_speakers=...)
+    res = whisperx.assign_word_speakers(turnos, res)
+    _liberar(diar)
+    # segmentos sin 'speaker' → "DESCONOCIDO"
+    escribir JSON
+```
+
+- El padre guarda la referencia al `Popen` en curso; en el apagado del servidor (lifespan) hace
+  `terminate()` para no dejar un hijo huérfano usando la GPU.
+  `# ponytail: un kill -9 del servidor sí dejaría el hijo vivo; añadir PR_SET_PDEATHSIG si pasa.`
+- Timeout generoso (p. ej. 3 × duración del audio + 10 min) para que un cuelgue no bloquee la cola.
+
+### 4.4 Errores legibles
+
+`pipeline.mensaje_legible(e)` traduce lo conocido y deja el resto tal cual (recortado a ~500 caracteres):
+
+| Causa | Mensaje |
+|---|---|
+| ffprobe sin pista de audio | "El archivo no es un audio válido." |
+| "CUDA out of memory" en stderr del hijo | "Sin memoria en la GPU. Baja WHISPER_BATCH en .env y reintenta." |
+| 401/403 de Hugging Face | "Token de Hugging Face inválido o no aceptaste las condiciones de pyannote." |
+| `ConnectionRefusedError` a Ollama | "Ollama no está arrancado (systemctl start ollama)." |
+| modelo de Ollama no encontrado | "No está descargado el modelo X (ollama pull X)." |
+| timeout del hijo | "La transcripción tardó demasiado y se canceló." |
+
+### 4.5 `worker.py`
+
+```python
+_cola: queue.Queue[int]
+
+def arrancar() -> None
+    """Llamado en el lifespan de FastAPI:
+    1) UPDATE grabaciones SET estado='en_cola' WHERE estado IN ('convirtiendo','transcribiendo',
+       'separando_voces','resumiendo')   ← si el servidor se cayó a medias, no se quedan colgadas
+    2) encolar todas las 'en_cola' por id ascendente
+    3) lanzar un threading.Thread(daemon=True) que hace: while True: id = _cola.get(); pipeline.run(id)"""
+
+def encolar(grabacion_id: int) -> None
+def posicion(grabacion_id: int) -> int
+    """Se calcula desde la BD (nº de 'en_cola' con id menor + 1 si hay una en proceso), no desde la Queue."""
+```
+
+**Importante:** Uvicorn con **un solo worker** y **sin `--reload`** en uso normal. Con varios workers
+habría varios hilos de cola peleando por la GPU; `--reload` reinicia a mitad de un trabajo.
+
+---
+
+## 5. Hablantes (`speakers.py`, lógica pura)
+
+Concepto clave: **segmento** = lo que devuelve WhisperX (una frase). **Turno** = segmentos
+consecutivos del mismo hablante. El plegado y los avisos del SPEC §5 se aplican a **turnos**,
+no a segmentos sueltos (si no, una explicación larga del alumno partida en frases quedaría plegada).
+
+```python
+def rango_hablantes(n_personas: int | None) -> tuple[int | None, int | None]
+    """None → (None, None). n → (max(1, n-1), n+1). El nº del formulario es aproximado."""
+
+def construir_hablantes(segmentos: list[dict]) -> list[dict]
+    """De las etiquetas del JSON a filas de 'hablantes':
+    - el de más tiempo total (excluyendo 'DESCONOCIDO') → rol 'profesor', nombre 'Profesor'
+    - resto → rol 'alumno', nombre 'Hablante N' (N por orden de tiempo total)
+    - 'DESCONOCIDO' → rol 'otro'
+    - color: PALETA[i % 6] por orden de tiempo total"""
+
+def tiempo_por_hablante(segmentos) -> dict[int, float]
+def agrupar_turnos(segmentos) -> list[dict]
+    """[{hablante_id, inicio_s, fin_s, duracion_s, segmentos: [...]}] en orden temporal."""
+
+def marcar_plegado(turnos, roles: dict[int, str]) -> list[dict]
+    """Añade 'plegado': True a turnos de no-profesor con duracion_s < PLEGAR_SI_TURNO_MENOS_DE_S."""
+
+def sugerir_union(turnos, roles) -> list[int]
+    """IDs de hablantes no-profesor con algún turno >= AVISO_TURNO_DESDE_S
+    o con total > AVISO_TOTAL_MAS_DE_S → aviso '¿Es también el profesor?'."""
+
+def fragmentos_muestra(segmentos, hablante_id) -> list[tuple[float, float]]
+    """Los MUESTRA_N_FRAGMENTOS segmentos más largos de ese hablante, ordenados por inicio."""
+```
+
+Las operaciones de BD sobre hablantes (renombrar, cambiar rol, unir, cambiar el hablante de un
+segmento) van como funciones en `db.py`. Después de cualquiera de ellas: `notes.escribir(id)`
+para que el `.md` refleje los nombres nuevos.
+
+---
+
+## 6. Resumen (`summarize.py`)
+
+### 6.1 Llamada a Ollama (stdlib, sin dependencias)
+
+```python
+def _ollama(prompt: str, keep_alive) -> str
+    """POST {OLLAMA_URL}/api/generate con urllib.request, stream=False, timeout=900.
+    think = false (los modelos candidatos "razonan" por defecto: gasta tiempo y tokens de salida)
+    options = {"num_ctx": OLLAMA_NUM_CTX, "temperature": 0.3}"""
+```
+
+- **`num_ctx` siempre explícito.** Si no se pasa, Ollama usa un contexto pequeño por defecto y
+  **recorta en silencio** el principio del texto: el resumen saldría sin la primera media hora de clase.
+- Llamadas intermedias con `keep_alive="2m"` (no recargar el modelo por cada trozo); la última con
+  `keep_alive=0`. Orden: trozos → unión → **título al final** (si toca generarlo), para que la última
+  llamada real sea la que libera. Además, en un `finally`, una petición de descarga (`{"model": X, "keep_alive": 0}`)
+  para garantizar que la VRAM se libera aunque algo falle.
+
+### 6.2 Formato de entrada
+
+Se construye desde los **turnos** (más compacto que segmento a segmento), con los nombres actuales:
+
+```
+[12:04] PROFESOR (Profesor): La máscara /24 significa que...
+[13:10] [PREGUNTA DE ALUMNO] (Hablante 2): ¿Y si es /25?
+[13:15] PROFESOR (Profesor): Entonces tienes 126 hosts...
+```
+
+### 6.3 Troceado (map-reduce)
+
+```python
+CARACTERES_POR_TOKEN = 3       # estimación conservadora para español; sin tokenizador
+RESERVA_SALIDA_TOKENS = 2048
+
+def trocear(lineas: list[str], presupuesto_tokens: int) -> list[list[str]]
+    """Parte en trozos que caben en el presupuesto, cortando SOLO entre líneas (turnos).
+    Un turno más largo que el presupuesto se parte por frases."""
+
+def resumir(lineas, idioma) -> str
+    """presupuesto = OLLAMA_NUM_CTX - tokens(prompt) - RESERVA_SALIDA_TOKENS
+    1 trozo → resumen.txt directo.
+    N trozos → resumen.txt por trozo ("parte i de N") → unir.txt con todos los parciales."""
+
+def titulo(resumen_md, idioma) -> str
+    """titulo.txt → limpiar comillas/punto final, recortar a 8 palabras."""
+```
+
+### 6.4 Prompts (`bamboo/prompts/*.txt`)
+
+- Marcadores `{{idioma}}`, `{{transcripcion}}`, `{{parte}}`, `{{resumenes}}`, sustituidos con
+  `str.replace` (no `str.format`: el texto puede llevar llaves).
+- `resumen.txt` debe decir explícitamente: las líneas `[PREGUNTA DE ALUMNO]` son **solo contexto**;
+  secciones del SPEC §6 en ese orden; **omitir las vacías**; **no perder nunca avisos** de exámenes,
+  entregas y fechas; no inventar nada que no esté en la transcripción; salida en Markdown en `{{idioma}}`.
+- Se leen del disco en cada llamada: retocar el prompt no requiere reiniciar el servidor.
+
+---
+
+## 7. Notas Markdown (`notes.py`)
+
+```python
+def escribir(grabacion_id: int) -> Path
+    """Genera data/notas/<asignatura>/<fecha> - <título>.md desde la BD.
+    Si el nombre cambia (título renombrado), borra el .md anterior (nota_path) y guarda la nueva ruta."""
+
+def borrar(grabacion_id: int) -> None
+def nombre_seguro(texto: str) -> str
+    """Quita / \\ : * ? " < > | y caracteres de control, colapsa espacios, máx. 80 caracteres."""
+```
+
+Contenido del `.md`: cabecera mínima (asignatura, fecha, duración), `# Título`, el resumen y
+`## Transcripción` con `**Nombre** [mm:ss] texto` por turno (sin plegar: en el `.md` va todo).
+Si el nombre ya existe para otra grabación → sufijo ` (2)`.
+
+---
+
+## 8. Web (`web.py`)
+
+### 8.1 Autenticación
+
+- Cookie `bamboo_sesion` = `hmac.new(BAMBOO_SECRET, b"bamboo-sesion-v1", sha256).hexdigest()`;
+  `max_age` 1 año, `httponly`, `samesite="lax"` (esto además evita CSRF desde otras webs).
+  Cambiar `BAMBOO_SECRET` cierra todas las sesiones.
+- Contraseña y cookie se comparan con `hmac.compare_digest` (tiempo constante).
+- Contraseña incorrecta → `time.sleep(1)` antes de responder (freno barato a fuerza bruta).
+- Una dependencia/middleware: todo exige sesión salvo `/login`, `/static/*`, `/healthz`.
+  Peticiones HTML sin sesión → redirect a `/login`; `/api/*` → 401.
+- Formularios: todos `application/x-www-form-urlencoded`, leídos con un helper
+  `async def leer_form(request) -> dict` (`urllib.parse.parse_qs` sobre `await request.body()`),
+  así no hace falta `python-multipart`.
+
+### 8.2 Rutas
+
+| Método | Ruta | Qué hace | Respuesta |
+|---|---|---|---|
+| GET | `/healthz` | para el script lanzador (sin auth) | `ok` |
+| GET/POST | `/login` | formulario / comprobar contraseña | HTML / redirect |
+| POST | `/logout` | borra cookie | redirect `/login` |
+| GET | `/` | | redirect `/panel` |
+| GET | `/subir` | página móvil | HTML |
+| POST | `/api/subir?ext=&asignatura=&nueva_asignatura=&fecha=&titulo=&personas=` | **cuerpo = bytes del archivo** (ver 8.3) | JSON `{id, posicion}` |
+| GET | `/api/recientes` | últimas 5 subidas con estado | JSON |
+| GET | `/panel?asignatura=&desde=&hasta=` | barra lateral + lista agrupada por mes | HTML |
+| GET | `/grabacion/{id}` | vista con pestañas | HTML |
+| GET | `/api/grabacion/{id}/estado` | sondeo mientras procesa | JSON `{estado, error, posicion}` |
+| GET | `/audio/{id}` | audio original, con soporte Range | `FileResponse` |
+| GET | `/grabacion/{id}/nota.md` | descarga | `FileResponse` (attachment) |
+| POST | `/grabacion/{id}/titulo` | renombrar (pone `titulo_auto=0`) | redirect |
+| POST | `/grabacion/{id}/reintentar` | solo desde `error` | redirect |
+| POST | `/grabacion/{id}/regenerar` | solo desde `listo` | redirect |
+| POST | `/grabacion/{id}/borrar` | BD (cascade) + audio + `.md`; no si está procesándose (409) | redirect `/panel` |
+| POST | `/hablante/{id}` | `nombre`, `rol` | redirect `#hablantes` |
+| POST | `/hablante/{id}/unir` | `destino_id` | redirect |
+| POST | `/segmento/{id}/hablante` | `hablante_id` | redirect |
+| GET/POST | `/asignatura/{id}` | ajustes: nombre, color, idioma, vocabulario | HTML / redirect |
+
+Patrón POST → redirect → GET para todo lo que edita: sin JavaScript para los formularios.
+Rutas que solo tocan SQLite se declaran con `def` (FastAPI las ejecuta en un hilo aparte);
+la de subida es `async def` porque lee el stream.
+
+### 8.3 Subida en streaming (cuerpo crudo, no multipart)
+
+Por qué: con `UploadFile`, Starlette guarda **todo** el archivo en un temporal *antes* de que tu código
+lo vea, así que no puedes cortar a los 500 MB ni controlar dónde se escribe.
+
+1. Cliente: `XMLHttpRequest` (no `fetch`: `fetch` no da progreso de subida) con `xhr.send(file)`,
+   metadatos en la query string, `xhr.upload.onprogress` → barra real.
+2. Servidor: validar `ext` contra `EXTENSIONES_AUDIO`; si hay `Content-Length` > límite → 413 sin leer.
+3. `async for chunk in request.stream()` → escribir en `data/audio/<uuid>.part` contando bytes;
+   si se pasa de `MAX_SUBIDA_BYTES` → borrar `.part` y 413. **No fiarse de `Content-Length`.**
+4. `audio.probar(.part)` con ffprobe (¿tiene pista de audio? duración) → si no, borrar y 400.
+5. `pipeline.crear_grabacion(..., mover=True)` → `worker.encolar(id)` → `{id, posicion}`.
+6. Cualquier excepción → el `.part` se borra en `finally`.
+
+### 8.4 Audio en el panel — **[VERIFICAR] en Fase 3**
+
+- Saltar al segundo de un fragmento necesita **HTTP Range**. Comprobar con
+  `curl -sI -H "Range: bytes=0-99" .../audio/1` que devuelve `206`. `FileResponse` de Starlette lo
+  soporta en versiones recientes.
+- Comprobar que el `.m4a` (AAC) se reproduce y permite saltar en **GNOME Web** (usa GStreamer; en
+  Fedora el AAC depende de los plugins instalados) y en Chromium. Si GNOME Web falla: generar en el
+  paso `convirtiendo` una copia `data/audio/<uuid>.web.mp3` y servir esa. No hacerlo si no hace falta.
+
+---
+
+## 9. Interfaz
+
+### 9.1 CSS (`style.css`)
+- Todas las variables de la paleta del SPEC §7 en `:root` y en `@media (prefers-color-scheme: dark)`.
+- Tokens de hablante/asignatura, propuesta inicial (ajustar, contraste ≥ 4.5:1 sobre el fondo):
+
+| Token | Claro | Oscuro |
+|---|---|---|
+| `bambu` (profesor) | `#4F7A30` | `#8DBF68` |
+| `pizarra` | `#4A6A8A` | `#8FB0D0` |
+| `ocre` | `#9A741C` | `#D6B25E` |
+| `terracota` | `#A85A3C` | `#E0957A` |
+| `ciruela` | `#7A4A72` | `#C192B8` |
+| `turquesa` | `#2F7F7A` | `#74C2BC` |
+| `gris` | `#7A7267` | `#B8AFA3` |
+
+- Clases `.c-<token>` que fijan `--color` y se usan en el punto, el borde del turno y el nombre.
+
+### 9.2 Páginas
+- **base.html**: logo SVG + "Bamboo Notes", enlaces Panel / Subir, `<meta viewport>`.
+- **subir.html**: botón grande `<input type="file" accept="audio/*,.m4a">`; `<select>` de asignatura
+  con opción "+ Nueva…" que muestra un `<input>`; `<input type="date">` con hoy por defecto;
+  título y nº de personas opcionales; `<progress>`; mensaje "Recibido · en cola (posición N)";
+  lista de las últimas 5 (sondeo cada 5 s a `/api/recientes`).
+- **panel.html**: barra lateral (asignaturas con punto de color y nº, "Todas"); filtros de fechas con
+  `<input type="date">` en un `<form method=get>`; lista agrupada por mes (nombres de meses en una
+  lista constante en español, sin depender del `locale`).
+- **grabacion.html**:
+  - Cabecera: título editable (formulario en línea), asignatura, fecha, duración, botones.
+  - `<audio controls>` fijo arriba (`position: sticky`).
+  - Pestañas Resumen · Transcripción · Hablantes (JS mínimo que alterna `hidden`; recuerda la pestaña con `#hash`).
+  - **Resumen**: `markdown.markdown(html.escape(resumen_md))` en el servidor (escapar primero: el texto
+    viene de un LLM y no debe poder inyectar HTML).
+  - **Transcripción**: cada turno con borde del color del hablante; cada segmento es
+    `<span data-t="inicio_s">` → clic = `audio.currentTime = t; audio.play()`. Turnos plegados con
+    `<details><summary>Pregunta de alumno · 0:12</summary>…</details>` (nativo, sin JS).
+    Interruptor "Editar hablantes" que muestra junto a cada segmento un `<select>` (form POST) para cambiarlo.
+  - **Hablantes**: por hablante → punto de color, nombre (input), rol (select), tiempo total,
+    botón ▶ muestra (`data-fragmentos='[[i,f],...]'`; JS reproduce cada uno y salta al siguiente en
+    `timeupdate`), "Unir con…" (select + botón). Cajas de aviso "¿Es también el profesor?" con botón de unir.
+  - Mientras el estado no sea `listo`/`error`: sondeo cada 3 s y recarga al cambiar a `listo`.
+- **asignatura.html**: nombre, color (radios con los 6 tokens), idioma (select es/ca/en), vocabulario (textarea).
+
+### 9.3 Iconos
+SVG en línea (play, editar, papelera, descargar, reintentar). Sin librerías externas: funcionan sin internet.
+
+---
+
+## 10. Fases (briefs para Sonnet)
+
+Cada fase es una sesión independiente. Al empezar: leer `SPEC.md` + este plan, **pedir OK**,
+implementar, comprobar el "hecho cuando", enseñar el resultado y **un commit por fase**.
+
+### Fase 0 — Entorno
+- [ ] `git init`, `.gitignore`, `.env.example`, `pyproject.toml` con `requires-python = "==3.11.*"`.
+- [ ] `README.md` corto (instalar, arrancar, usar); se actualiza al final de **cada** fase (SPEC §13).
+- [ ] `uv venv --python 3.11` (ya hay `/usr/bin/python3.11` y `uv` instalados).
+- [ ] **[VERIFICAR]** PyTorch con CUDA 12.8+ (sm_120, Blackwell): índice `https://download.pytorch.org/whl/cu128`
+      configurado en `[tool.uv.index]`/`[tool.uv.sources]`. Prueba: `torch.cuda.is_available()` y
+      `torch.cuda.get_device_capability()` → `(12, 0)`, y una operación real en GPU (no basta con `is_available`).
+- [ ] Instalar `whisperx` **sin que reemplace el torch de CUDA** por uno de CPU. **[VERIFICAR]** conflictos de
+      cuDNN entre CTranslate2 (faster-whisper) y torch.
+- [ ] **[VERIFICAR]** Token de HF en `.env` y condiciones aceptadas en la web de los modelos de pyannote
+      que use la versión instalada (son modelos con acceso restringido: lo hace Oleg en el navegador).
+- [ ] **[VERIFICAR]** API de diarización de la versión instalada (`whisperx.diarize.DiarizationPipeline`,
+      `use_auth_token` vs `token`) y nombre del modelo `large-v3-turbo` en faster-whisper.
+- [ ] Ollama: `ollama list` sale vacío ahora mismo → comprobar `systemctl status ollama`. Proponer **2 modelos
+      candidatos** (7-9B Q4, buen español, contexto ≥ 16k; mirar qué hay en la librería de Ollama en ese momento),
+      medir con `num_ctx=16384` la **VRAM real** (`nvidia-smi`) y el tiempo de resumir un texto de ~1 h.
+      Oleg elige; no decidir solo. Si no cabe, probar `OLLAMA_FLASH_ATTENTION=1` y `OLLAMA_KV_CACHE_TYPE=q8_0`.
+- [ ] `scripts/fase0_prueba.py audio_10min.m4a`: transcribe + separa e imprime tiempo total y **VRAM máxima**.
+      Ojo: `torch.cuda.max_memory_allocated()` **no ve la memoria de CTranslate2** → medir con un hilo que lee
+      `nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits` cada 0,5 s y guarda el máximo.
+- **Hecho cuando**: la RTX 5060 se ve en torch, el script transcribe+separa 10 min, y hay un informe con
+  tiempo, VRAM máxima y la tabla de los 2 modelos de Ollama.
+
+### Fase 1 — Pipeline por línea de comandos
+- [ ] `config.py`, `db.py` + `001_inicial.sql`, `audio.py`, `transcribe.py`, `speakers.py`,
+      `summarize.py` + prompts, `notes.py`, `pipeline.py` (con `main()`).
+- [ ] `tests/test_logica.py` (§11) pasando.
+- **Hecho cuando**: `python -m bamboo.pipeline clase.m4a --asignatura Redes` crea la fila, pasa por
+  todos los estados, deja el `.md` completo en `data/notas/Redes/` y con `--json` vuelca los segmentos.
+  Probar también: audio corrupto → `error` legible; Ollama parado → `error`, y al reintentar con
+  `--id N` no re-transcribe.
+
+### Fase 2 — Web de subida + cola + estados
+- [ ] `worker.py`, `web.py` (auth, `/login`, `/subir`, `/api/subir`, `/api/recientes`, `/healthz`),
+      `base.html`, `login.html`, `subir.html`, `subir.js`, `style.css` (paleta completa ya), `logo.svg`.
+- [ ] Arranque: `uv run uvicorn bamboo.web:app --host 0.0.0.0 --port 8000` (1 worker, sin `--reload`).
+- [ ] **[VERIFICAR] Firewall de Fedora**: mirar `firewall-cmd --get-active-zones` y `firewall-cmd --list-all`.
+      La zona por defecto de Fedora Workstation (`FedoraWorkstation`) suele permitir entrada TCP/UDP en los
+      puertos 1025-65535. Si es así, el 8000 **ya está abierto en cualquier red** a la que se conecte el portátil
+      (Wi-Fi del instituto, viajes, cafeterías), protegido solo por la contraseña. Explicarle la consecuencia a
+      Oleg y que **él decida** (p. ej. zona más restrictiva para redes públicas). No cambiar el firewall por tu cuenta.
+- **Hecho cuando**: desde el iPhone por Wi-Fi subo un audio, veo la barra de progreso, "en cola (posición N)"
+  y el estado avanza hasta "listo" en la lista de últimas 5. Probar: archivo > 500 MB rechazado, `.txt`
+  renombrado a `.m4a` rechazado por ffprobe, reiniciar el servidor a mitad → la grabación se retoma.
+
+### Fase 3 — Panel y hablantes
+- [ ] `panel.html`, `grabacion.html`, `grabacion.js`, rutas de panel/grabación/audio/hablantes/segmentos.
+- [ ] Verificaciones de §8.4 (Range y reproducción en GNOME Web y Chromium).
+- **Hecho cuando**: puedo poner nombre al profesor, ver la transcripción coloreada con los alumnos plegados,
+  oír la muestra de un hablante, unir dos hablantes, cambiar el de un segmento y saltar en el audio con clic.
+
+### Fase 4 — Pulido
+- [ ] Reintentar, regenerar resumen, borrar (con `confirm()` y 409 si está procesándose), descargar `.md`,
+      `asignatura.html`, editar título.
+- **Hecho cuando**: todo el flujo funciona sin tocar la terminal.
+
+### Fase 5 — Escritorio + acceso remoto
+- [ ] `packaging/bamboo.service` (systemd `--user`, `Restart=on-failure`; logs con `journalctl --user -u bamboo`).
+- [ ] `packaging/bamboo-notes.sh`: si `/healthz` no responde → `systemctl --user start bamboo`, esperar a que
+      responda, abrir `http://localhost:8000/panel`.
+- [ ] `bamboo-notes.desktop` en `~/.local/share/applications/`, `manifest.webmanifest` (`start_url: /panel`,
+      `display: standalone`) e iconos PNG 192/512 generados desde `logo.svg` (`rsvg-convert`).
+- [ ] README: guía corta de Tailscale (instalar en PC e iPhone, entrar por `http://<nombre-del-pc>:8000`).
+      **[VERIFICAR]** en qué zona de firewalld queda `tailscale0` y si deja pasar el 8000. **No abrir puertos del router.**
+- **Hecho cuando**: abro el panel desde el menú de GNOME y subo un audio desde fuera de casa.
+
+---
+
+## 11. Tests (`tests/test_logica.py`)
+
+Solo lógica pura, con `assert`, ejecutable con `uv run python tests/test_logica.py` (sin pytest).
+Con datos inventados de pocos segmentos:
+
+- `construir_hablantes`: el de más tiempo es profesor; colores en orden; `DESCONOCIDO` es `otro`.
+- `agrupar_turnos`: segmentos consecutivos del mismo hablante se juntan; uno de otro hablante corta.
+- `marcar_plegado`: turno de alumno de 19 s plegado, de 20 s no; el profesor nunca.
+- `sugerir_union`: alumno con un turno de 25 s → sugerido; con 3 turnos de 25 s en total (< 60) y ninguno
+  ≥ 20 → no; con 70 s en total → sí.
+- `rango_hablantes`: `None → (None, None)`, `1 → (1, 2)`, `5 → (4, 6)`.
+- `trocear`: nunca corta una línea por la mitad si cabe; ningún trozo supera el presupuesto; no pierde líneas.
+- `nombre_seguro`: `"a/b:c?"` no contiene separadores; longitud ≤ 80.
+
+Lo que toca GPU, Ollama o red se comprueba a mano con el "hecho cuando" de cada fase.
+
+---
+
+## 12. Registro de decisiones
+
+Decisiones de este plan que **cambian o concretan el SPEC**. **D1-D8 aprobadas por Oleg el 2026-12-02**:
+donde difieran del SPEC, mandan estas (no hace falta volver a preguntar).
+
+| # | Decisión | Motivo |
+|---|---|---|
+| D1 | La GPU se usa en un **proceso hijo** (`bamboo.transcribe`) en vez de liberar con `del`/`empty_cache` en el servidor | libera el 100 % de la VRAM y un fallo nativo no tumba la web |
+| D2 | Columnas extra: `uuid`, `ext`, `titulo_auto`, `resumen_md`, `nota_path` | sin ellas no se encuentra el audio ni se sabe si el título se puede regenerar |
+| D3 | "Si hay segmentos, no se re-transcribe" | reintentar y regenerar resumen sin perder nombres de hablantes, con un solo camino |
+| D4 | Subida como cuerpo crudo + XHR, sin multipart | límite real de 500 MB, progreso real, sin `python-multipart` |
+| D5 | Plegado y avisos por **turno**, no por segmento | un segmento de WhisperX es una frase; el SPEC habla de intervenciones |
+| D6 | El resumen se guarda en la BD; el `.md` se regenera al editar | una sola fuente de verdad; el `.md` siempre refleja los nombres actuales |
+| D7 | Dependencia `markdown` para mostrar el resumen | escribir un parser de Markdown a mano sería peor |
+| D8 | Migraciones con `PRAGMA user_version` + archivos `.sql` | vendrán cambios y `app.db` tendrá datos reales |
+
+(Añadir aquí las decisiones nuevas de cada fase, con fecha.)
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D9 | 2026-12-02 | `torch~=2.8.0` (cu128), `torchvision~=0.23.0` y `whisperx>=3.8.6,<3.9` fijados en `pyproject.toml` | sin fijarlos, la resolución elegía torch 2.11 con un whisperx 3.7 antiguo; `torchvision` hay que declararlo para que salga del índice cu128 |
+
+### Fase 0: verificado en la máquina (2026-12-02)
+
+- RTX 5060: `capability (12, 0)`, `sm_120` en `get_arch_list()`, matmul y convolución (cuDNN 9.10) correctos con torch 2.8.0+cu128.
+- CTranslate2 4.9.1 funciona en la RTX 5060 con `large-v3-turbo`, tanto en `int8_float16` como en `float16`.
+- Transcripción + alineado con voz sintética (espeak-ng, 41 s): VRAM máxima 1,9 GB; 11,5 s en la segunda pasada
+  (la carga de modelos domina en audios tan cortos: **no** sirve para estimar una clase). El VAD no pide token.
+- Separación de voces con `community-1` (clip sintético de 2 voces, 30 s): 2 hablantes bien asignados, VRAM máxima 3,7 GB.
+  `torchcodec` roto no afecta (confirmado). Falta medirlo con audio real.
+- Ollama, medido con `num_ctx=16384`, `think: false`, entrada sintética de 9.600 tokens (40.000 caracteres):
+
+  | Modelo | VRAM máx. | En GPU | Velocidad | Tiempo total | 5 hechos de control |
+  |---|---|---|---|---|---|
+  | `qwen3.5:4b` | 4,3 GB | 100 % | 60 tok/s | 23 s | todos |
+  | `huihui_ai/qwen3.5-abliterated:9b` (misma talla y cuantización que el 9b oficial) | 6,8 GB | 100 % | 45 tok/s | 30 s | todos |
+
+  Ninguno devolvió razonamiento. La entrada salió a unos 4,2 caracteres/token (la estimación de 3 del §6.3 es prudente).
+- `qwen3.5:9b-q4_K_M` y `qwen3:8b`: aprobados, pero la descarga falló el 2026-12-02: no se llega a
+  `*.r2.cloudflarestorage.com` (172.64.66.1 / 172.64.190.1) por IPv4 ni IPv6, y el resto de webs sí responden.
+  Causa no confirmada (posible bloqueo de IPs de Cloudflare por el operador). Reintentar otro día.
+- Voz real (micro del portátil, 1,5 min, 1 hablante, parte a ~3 m): 18,6 s en total, VRAM máxima 3,6 GB, un solo
+  `SPEAKER_00`, texto correcto salvo nombres propios ("Bambú" por Bamboo, "Olek" por Oleg). Los avisos de Lightning,
+  TF32 y `std()` no impiden el resultado.
+- **Fase 0 cerrada por Oleg el 2026-12-02.** Modelo de resumen provisional: `qwen3.5:4b` (por debajo del rango
+  7-9B del SPEC; cambiar a `qwen3.5:9b-q4_K_M` cuando se pueda descargar, solo `OLLAMA_MODEL` en `.env`).
+- **Arrastrado a la Fase 1:** prueba con ~10 min de clase real y varias voces (tiempo y VRAM máxima).
+- API de diarización (whisperx 3.8.6): `from whisperx.diarize import DiarizationPipeline`; `DiarizationPipeline(token=..., device="cuda")`.
+  Modelo por defecto `pyannote/speaker-diarization-community-1` (acceso restringido: hay que aceptar condiciones).
+- `torchcodec` no carga con el FFmpeg 9 de Fedora (soporta 4-7): sale un aviso al importar pyannote. WhisperX decodifica con el
+  `ffmpeg` de consola y pasa el audio en memoria, así que no debería afectar. **Pendiente** confirmarlo separando voces.
+- Descargas en la primera ejecución: Whisper (`mobiuslabsgmbh/faster-whisper-large-v3-turbo`), alineado en español
+  (`VOXPOPULI_ASR_BASE_10K_ES` de torchaudio) y `punkt_tab` de nltk.
