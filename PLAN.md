@@ -14,7 +14,7 @@ Leyenda: **[VERIFICAR]** = no es un hecho comprobado; hay que confirmarlo en la 
 - **Pocos archivos, sin abstracciones**: nada de clases "por si acaso", ni capas repository/service, ni ORM.
   Funciones sueltas en módulos pequeños. Tope orientativo: **≤ 12 módulos Python** en `bamboo/`.
 - **Dependencias Python**: `whisperx` (arrastra torch, faster-whisper, pyannote), `fastapi`, `uvicorn`,
-  `jinja2`, `markdown`. Nada más sin preguntar. Todo lo demás con la librería estándar
+  `jinja2`, `markdown-it-py` (D27). Nada más sin preguntar. Todo lo demás con la librería estándar
   (`sqlite3`, `subprocess`, `urllib.request`, `hmac`, `queue`, `threading`, `json`).
 - **Nada del §12 del SPEC** (Obsidian, búsqueda, chat, etc.). Ni ganchos ni carpetas vacías para ello.
 - **Importaciones pesadas perezosas**: `whisperx`/`torch` solo se importan dentro de `bamboo/transcribe.py`,
@@ -44,7 +44,8 @@ bamboo_notes/
 │   ├── db.py                  # conexión SQLite, migraciones, consultas
 │   ├── migraciones/
 │   │   ├── 001_inicial.sql    # esquema inicial (§2)
-│   │   └── 002_idioma_grabacion.sql  # idioma por grabación (D22)
+│   │   ├── 002_idioma_grabacion.sql  # idioma por grabación (D22)
+│   │   └── 003_color_hablante.sql    # color elegido para una voz (D35)
 │   ├── audio.py               # ffprobe (validar + duración) y ffmpeg (→ WAV 16 kHz mono)
 │   ├── transcribe.py          # PROCESO HIJO: WhisperX + alineado + pyannote → JSON
 │   ├── speakers.py            # lógica pura: turnos, profesor, colores, plegado, avisos, min/max hablantes
@@ -538,9 +539,9 @@ Si el nombre ya existe para otra grabación → sufijo ` (2)`.
 | POST | `/grabacion/{id}/reintentar` | solo desde `error` | redirect |
 | POST | `/grabacion/{id}/regenerar` | solo desde `listo` | redirect |
 | POST | `/grabacion/{id}/borrar` | BD (cascade) + audio + `.md`; no si está procesándose (409) | redirect `/panel` |
-| POST | `/hablante/{id}` | `nombre`, `rol` | redirect `#hablantes` |
+| POST | `/grabacion/{id}/hablantes` | `nombre_<id>`, `rol_<id>`, `color_<id>` de todas las voces (D35, D39) | redirect `#hablantes` |
 | POST | `/hablante/{id}/unir` | `destino_id` | redirect |
-| POST | `/segmento/{id}/hablante` | `hablante_id` | redirect |
+| POST | `/segmento/{id}` | `texto` y, opcional, `hablante_id` (el lápiz, D32 y D36) | redirect `#s{id}` |
 | GET/POST | `/asignatura/{id}` | ajustes: nombre, color, idioma, vocabulario | HTML / redirect |
 
 Patrón POST → redirect → GET para todo lo que edita: sin JavaScript para los formularios.
@@ -602,14 +603,14 @@ lo vea, así que no puedes cortar a los 500 MB ni controlar dónde se escribe.
   lista constante en español, sin depender del `locale`).
 - **grabacion.html**:
   - Cabecera: título editable (formulario en línea), asignatura, fecha, duración, botones.
-  - `<audio controls>` fijo arriba (`position: sticky`).
+  - Reproductor fijo arriba (`position: sticky`): `<audio>` con mandos propios (D37).
   - Pestañas Resumen · Transcripción · Hablantes (JS mínimo que alterna `hidden`; recuerda la pestaña con `#hash`).
-  - **Resumen**: `markdown.markdown(html.escape(resumen_md))` en el servidor (escapar primero: el texto
-    viene de un LLM y no debe poder inyectar HTML).
+  - **Resumen**: `markdown-it-py` en el servidor con `html: False` y sin imágenes (D27): el texto viene de un
+    LLM y no debe poder inyectar HTML ni hacer peticiones fuera.
   - **Transcripción**: cada turno con borde del color del hablante; cada segmento es
     `<span data-t="inicio_s">` → clic = `audio.currentTime = t; audio.play()`. Turnos plegados con
     `<details><summary>Pregunta de alumno · 0:12</summary>…</details>` (nativo, sin JS).
-    Interruptor "Editar hablantes" que muestra junto a cada segmento un `<select>` (form POST) para cambiarlo.
+    Cada segmento tiene un lápiz con su texto y "Cambiar hablante" (menú de voces solo para ese segmento, D36 y D38).
   - **Hablantes**: por hablante → punto de color, nombre (input), rol (select), tiempo total,
     botón ▶ muestra (`data-fragmentos='[[i,f],...]'`; JS reproduce cada uno y salta al siguiente en
     `timeupdate`), "Unir con…" (select + botón). Cajas de aviso "¿Es también el profesor?" con botón de unir.
@@ -672,8 +673,8 @@ implementar, comprobar el "hecho cuando", enseñar el resultado y **un commit po
   renombrado a `.m4a` rechazado por ffprobe, reiniciar el servidor a mitad → la grabación se retoma.
 
 ### Fase 3 — Panel y hablantes
-- [ ] `panel.html`, `grabacion.html`, `grabacion.js`, rutas de panel/grabación/audio/hablantes/segmentos.
-- [ ] Verificaciones de §8.4 (Range y reproducción en GNOME Web y Chromium).
+- [x] `panel.html`, `grabacion.html`, `grabacion.js`, rutas de panel/grabación/audio/hablantes/segmentos.
+- [x] Verificaciones de §8.4: Range, motor Chromium y GNOME Web (ver notas de verificación).
 - **Hecho cuando**: puedo poner nombre al profesor, ver la transcripción coloreada con los alumnos plegados,
   oír la muestra de un hablante, unir dos hablantes, cambiar el de un segmento y saltar en el audio con clic.
 
@@ -700,8 +701,8 @@ implementar, comprobar el "hecho cuando", enseñar el resultado y **un commit po
 ## 11. Tests (`tests/test_logica.py`)
 
 Con `assert` y sin pytest. `tests/test_logica.py`: lógica pura, más cola, recuperación e idioma con una BD
-temporal. `tests/test_web.py`: acceso, límites de subida y archivo falso contra un servidor temporal, con la cola
-desactivada. Ninguno usa la GPU ni toca `data/`.
+temporal. `tests/test_web.py`: acceso, límites de subida, archivo falso, panel, audio por trozos y edición de
+hablantes contra un servidor temporal, con la cola desactivada. Ninguno usa la GPU ni toca `data/`.
 Con datos inventados de pocos segmentos:
 
 - `construir_hablantes`: el de más tiempo es profesor; colores en orden; `DESCONOCIDO` es `otro`.
@@ -858,3 +859,46 @@ donde difieran del SPEC, mandan estas (no hace falta volver a preguntar).
     se puede saber cuál de las dos etiquetas es la correcta.
   - Resumen: inventa contenido (plataforma, avisos, dudas). Recibió 40 s sin materia, con una voz marcada
     `PROFESOR` (la que más habla) y la otra `[PREGUNTA DE ALUMNO]`, dentro de un prompt que da por hecho una clase.
+
+### Fase 3: decisiones (2026-12-03)
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D27 | 2026-12-03 | `markdown-it-py` en vez de `markdown` (cambia D7; **aprobado por Oleg**) | ya estaba instalado (lo trae `rich`): solo se declara en `pyproject.toml`; con `html: False` escapa el HTML y no crea enlaces `javascript:` |
+| D28 | 2026-12-03 | Hablantes y segmentos solo se editan en `listo` o `error` (409 si está en cola o procesándose) | el hilo de la cola escribe esos datos y la nota |
+| D29 | 2026-12-03 | Tras entrar se va a `/panel`; unir voces pide confirmación | `/` es el panel; unir no se puede deshacer |
+| D30 | 2026-12-03 | La transcripción sigue al audio **por frases**: resalta la actual, abre sola su intervención plegada y desplaza la pantalla solo si se estaba viendo la anterior (pedido por Oleg) | por palabras no se puede: solo se guardan las frases |
+| D31 | 2026-12-03 | Botón "Desplegar todo / Plegar todo" en la transcripción (pedido por Oleg) | en una reunión sin profesor casi todo saldría plegado; el plegado por defecto del SPEC §5 no cambia |
+| D32 | 2026-12-03 | Lápiz para corregir el texto de cada frase (pedido por Oleg; no estaba en el SPEC). Sustituye al original, sin copia; rehace el `.md`, no el resumen. Máximo 1500 caracteres | Whisper se equivoca en nombres y frases cortas |
+| D33 | 2026-12-03 | Los segundos van en gris y pequeños, sin subrayado; la frase que suena se marca con el color de su hablante; "Editar hablantes" es un botón con icono (pedido por Oleg) | lo importante es el texto, y el color dice quién habla |
+| D34 | 2026-12-03 | "Editar hablantes" pasa de la barra de la transcripción al editor del lápiz (abajo a la derecha; Guardar y Cancelar a la izquierda); en modo edición la barra conserva "Terminar de editar". Si hay texto sin guardar, pide confirmación (pedido por Oleg) | todo lo de una frase en el mismo sitio |
+| D35 | 2026-12-03 | Cada voz admite un color elegido entre 9, en un desplegable (se añaden añil y frambuesa), **también el profesor** (cambia SPEC §5, pedido por Oleg). Columna `hablantes.color_elegido`, NULL = automático (migración 003) | distinguir mejor quién habla; sin elegir nada todo sigue como antes |
+| D36 | 2026-12-03 | El botón del lápiz pasa a "Cambiar hablante" y solo afecta a esa frase; desaparece el modo de edición de toda la transcripción (sustituye a esa parte de D34). El color se elige en un menú pequeño al pulsar el puntito de la voz, sin nombres a la vista, y se guarda al pulsarlo (sustituye al desplegable de D35). Pedido por Oleg | más directo y discreto |
+| D37 | 2026-12-03 | Reproductor con mandos propios (play/pausa, posición, velocidad) en lugar de los del navegador. Se mantiene el elemento `<audio>`; sin JavaScript se ven los nativos. Sin control de volumen ni descarga del audio. Pedido por Oleg | el nativo no admite el estilo de la web |
+| D38 | 2026-12-03 | "Cambiar hablante" despliega un menú propio con las voces (punto de color y ✓ en la actual) en lugar de un `<select>`; pulsar una voz guarda al momento. Pedido por Oleg | con el desplegable nativo, elegir no guardaba hasta pulsar "Guardar" y parecía que fallaba |
+| D39 | 2026-12-03 | En Hablantes, un solo "Guardar cambios" (aparece junto al reproductor al tocar algo) para todas las voces; sustituye a `POST /hablante/{id}`. El rol pasa a tres botones y "Unir con" a un menú de voces como el de "Cambiar hablante". Pedido por Oleg | editar varias voces sin guardar una a una; los `<select>` nativos no seguían el estilo |
+
+### Fase 3: verificado en la máquina (2026-12-03)
+
+- `test_logica.py` y `test_web.py` pasan. `/audio/{id}` responde 206 con `Content-Range` correcto, 200 sin `Range`
+  y 416 fuera de rango.
+- Navegador integrado de la app (motor Chromium 156; no hay Chromium instalado), sobre una copia de `data/` en el
+  puerto 8011: `.m4a` real del iPhone reproduce, `audio.seekable` llega al final, los saltos van al segundo pedido y
+  la muestra recorre los 3 fragmentos y para. Renombrar, cambiar el hablante de una frase y unir funcionan.
+  Sin desbordamiento horizontal a 375 px.
+- Error encontrado y corregido: al acabar la muestra, un `timeupdate` rezagado lanzaba un `TypeError`.
+- GStreamer (el motor de audio de GNOME Web) contra el mismo servidor: dos `.m4a` se reproducen y saltan adelante y
+  atrás, con respuestas 206.
+- GNOME Web: Oleg confirma que el `.m4a` se reproduce bien. No hace falta la copia `.web.mp3`.
+- D36, en el navegador integrado: "Cambiar hablante" muestra el desplegable solo de esa frase y el menú del puntito
+  guarda el color al pulsarlo; ambos caben a 375 px. Contraste de los dos tonos nuevos de D35 ≥ 5:1 sobre los tres
+  fondos. Migración 003 aplicada sobre la copia de prueba; se aplicará a `data/app.db` la próxima vez que arranque
+  el servidor. **No** probado en GNOME Web.
+- D32 y D33, en el navegador integrado (claro, oscuro y 375 px): abrir el lápiz enfoca el texto, Cancelar lo
+  deja como estaba y Guardar vuelve a la frase con el audio colocado en su segundo. **No** probados en GNOME Web.
+- D30 y D31, en el navegador integrado: la frase resaltada va con el audio y queda a la vista; si se sube a leer
+  arriba no se arrastra la pantalla; el botón abre y cierra todo. **No** probados aún en GNOME Web.
+- `data/` sin cambios durante las pruebas (sumas MD5 iguales antes y después).
+- Fuera de la fase (van en la Fase 4): reintentar, regenerar, borrar, ajustes de asignatura, editar título y
+  descargar el `.md`.
+- Posible mejora, sin hacer: partir una frase donde cambia la voz (ver las notas de la Fase 2).

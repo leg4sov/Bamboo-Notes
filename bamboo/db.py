@@ -49,7 +49,21 @@ def asignatura(nombre: str, idioma: str | None = None) -> dict:
 
 def asignaturas() -> list[dict]:
     with conectar() as con:
-        return [dict(f) for f in con.execute("SELECT * FROM asignaturas ORDER BY nombre COLLATE NOCASE")]
+        return [dict(f) for f in con.execute(
+            "SELECT a.*, COUNT(g.id) AS total FROM asignaturas a LEFT JOIN grabaciones g ON g.asignatura_id = a.id "
+            "GROUP BY a.id ORDER BY a.nombre COLLATE NOCASE")]
+
+
+def listar(asignatura_id: int | None = None, desde: str = "", hasta: str = "") -> list[dict]:
+    """Las grabaciones del panel, la clase más reciente primero. Un filtro vacío no filtra."""
+    with conectar() as con:
+        return [dict(f) for f in con.execute(
+            "SELECT g.id, g.titulo, g.fecha, g.estado, g.duracion_s, a.nombre AS asignatura, a.color "
+            "FROM grabaciones g JOIN asignaturas a ON a.id = g.asignatura_id "
+            "WHERE (:asignatura IS NULL OR g.asignatura_id = :asignatura) "
+            "AND (:desde = '' OR g.fecha >= :desde) AND (:hasta = '' OR g.fecha <= :hasta) "
+            "ORDER BY g.fecha DESC, g.id DESC",
+            {"asignatura": asignatura_id, "desde": desde, "hasta": hasta})]
 
 
 def recientes(cuantas: int = 5) -> list[dict]:
@@ -78,7 +92,7 @@ def actualizar_grabacion(id_: int, **campos) -> None:
 def grabacion(id_: int) -> dict | None:
     with conectar() as con:
         fila = con.execute(
-            "SELECT g.*, a.nombre AS asignatura, a.vocabulario "
+            "SELECT g.*, a.nombre AS asignatura, a.color, a.vocabulario "
             "FROM grabaciones g JOIN asignaturas a ON a.id = g.asignatura_id WHERE g.id = ?", (id_,)).fetchone()
     return dict(fila) if fila else None
 
@@ -106,3 +120,53 @@ def guardar_transcripcion(grabacion_id: int, nuevos_hablantes: list[dict], nuevo
         con.executemany(
             "INSERT INTO segmentos (grabacion_id, hablante_id, inicio_s, fin_s, texto) VALUES (?, ?, ?, ?, ?)",
             [(grabacion_id, ids[s["hablante"]], s["inicio_s"], s["fin_s"], s["texto"]) for s in nuevos_segmentos])
+
+
+def hablante(id_: int) -> dict | None:
+    with conectar() as con:
+        fila = con.execute("SELECT * FROM hablantes WHERE id = ?", (id_,)).fetchone()
+    return dict(fila) if fila else None
+
+
+def segmento(id_: int) -> dict | None:
+    with conectar() as con:
+        fila = con.execute("SELECT * FROM segmentos WHERE id = ?", (id_,)).fetchone()
+    return dict(fila) if fila else None
+
+
+def editar_hablante(id_: int, nombre: str, rol: str, color_elegido: str | None) -> None:
+    with conectar() as con:
+        con.execute("UPDATE hablantes SET nombre = ?, rol = ?, color_elegido = ? WHERE id = ?",
+                    (nombre, rol, color_elegido, id_))
+
+
+def _de_la_misma_grabacion(con, grabacion_id: int, hablante_id: int) -> dict:
+    """Un formulario manipulado o caducado no puede mezclar voces de dos grabaciones."""
+    fila = con.execute("SELECT * FROM hablantes WHERE id = ? AND grabacion_id = ?",
+                       (hablante_id, grabacion_id)).fetchone()
+    if not fila:
+        raise config.ErrorBamboo("Ese hablante no es de esta grabación. Recarga la página.")
+    return dict(fila)
+
+
+def unir_hablantes(origen: dict, destino_id: int) -> None:
+    """Todo lo de 'origen' pasa a 'destino' y 'origen' desaparece, en una sola transacción."""
+    if destino_id == origen["id"]:
+        raise config.ErrorBamboo("No se puede unir un hablante consigo mismo.")
+    with conectar() as con:
+        _de_la_misma_grabacion(con, origen["grabacion_id"], destino_id)
+        con.execute("UPDATE segmentos SET hablante_id = ? WHERE hablante_id = ?", (destino_id, origen["id"]))
+        if origen["rol"] == "profesor":
+            con.execute("UPDATE hablantes SET rol = 'profesor' WHERE id = ?", (destino_id,))
+        con.execute("DELETE FROM hablantes WHERE id = ?", (origen["id"],))
+
+
+def cambiar_hablante_segmento(seg: dict, hablante_id: int) -> None:
+    with conectar() as con:
+        _de_la_misma_grabacion(con, seg["grabacion_id"], hablante_id)
+        con.execute("UPDATE segmentos SET hablante_id = ? WHERE id = ?", (hablante_id, seg["id"]))
+
+
+def editar_texto(segmento_id: int, texto: str) -> None:
+    with conectar() as con:
+        con.execute("UPDATE segmentos SET texto = ? WHERE id = ?", (texto, segmento_id))

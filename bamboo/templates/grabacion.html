@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% block titulo %}{{ g.titulo or "Clase" }}{% endblock %}
+{% block scripts %}<script src="/static/grabacion.js" defer></script>{% endblock %}
+{% block contenido %}
+<div class="encabezado">
+  <a class="volver" href="/panel?asignatura={{ g.asignatura_id }}">← Clases de {{ g.asignatura }}</a>
+  <h1>{{ g.titulo or "Clase sin título todavía" }}</h1>
+  <p class="secundario">
+    <span class="punto c-{{ g.color }}"></span> {{ g.asignatura }} • {{ g.fecha | fecha }}
+    {% if g.duracion_s %}• {{ g.duracion_s | duracion }}{% endif %} • {{ idioma }}
+  </p>
+</div>
+
+{% if en_marcha %}
+<p class="aviso espera" id="proceso" role="status" data-id="{{ g.id }}" data-estado="{{ g.estado }}" data-posicion="{{ posicion or '' }}">
+  {{- ESTADOS[g.estado] }}{% if posicion %} (posición {{ posicion }}){% endif %}. La página se actualiza sola.</p>
+{% elif g.estado == "error" %}
+<p class="aviso mal" role="alert">{{ g.error }}</p>
+{% endif %}
+
+<div class="reproductor">
+  <audio id="audio" controls preload="metadata" src="/audio/{{ g.id }}"></audio>
+  <div class="barra" id="barra" hidden>
+    <button type="button" class="tocar" id="tocar" aria-label="Reproducir">
+      <svg class="icono-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
+      <svg class="icono-pausa" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>
+    </button>
+    <span class="reloj" id="ahora">00:00</span>
+    <input type="range" id="posicion" min="0" max="{{ g.duracion_s or 0 }}" step="any" value="0" aria-label="Posición en el audio">
+    <span class="reloj" id="total">{{ (g.duracion_s or 0) | mmss }}</span>
+    <button type="button" class="ritmo" id="ritmo" title="Velocidad de reproducción">1×</button>
+  </div>
+  {% if voces and not en_marcha %}
+  <div class="pendiente" id="pendiente" role="status" hidden>
+    <span>Cambios sin guardar</span>
+    <button type="reset" form="voces" class="secundaria">Descartar</button>
+    <button form="voces" class="secundaria principal">Guardar cambios</button>
+  </div>
+  {% endif %}
+  <p class="aviso mal" id="fallo-audio" role="alert" hidden>Este navegador no ha podido reproducir el audio.</p>
+</div>
+
+<nav class="pestanas" aria-label="Apartados de la clase">
+  <a href="#resumen" data-pestana="resumen">Resumen</a>
+  <a href="#transcripcion" data-pestana="transcripcion">Transcripción</a>
+  <a href="#hablantes" data-pestana="hablantes">Hablantes{% if avisos %} <span class="contador">{{ avisos | length }}</span>{% endif %}</a>
+</nav>
+
+<section class="panel resumen" id="panel-resumen">
+  {% if resumen %}{{ resumen | safe }}{% else %}<p class="secundario">Todavía no hay resumen.</p>{% endif %}
+</section>
+
+<section class="panel" id="panel-transcripcion">
+  {% if turnos %}
+  <p class="barra-edicion">
+    <span class="secundario">Pulsa una frase para oírla.{% if not en_marcha %} El lápiz la corrige o cambia quién habla.{% endif %}</span>
+    {% if turnos | selectattr("plegado") | list %}<button type="button" class="secundaria" id="desplegar">Desplegar todo</button>{% endif %}
+  </p>
+  {% else %}
+  <p class="secundario">Todavía no hay transcripción.</p>
+  {% endif %}
+
+  {% for t in turnos %}
+  {% set voz = voces[t.hablante_id] %}
+  {% if t.plegado %}
+  <details class="turno plegado c-{{ voz.tono }}">
+    <summary><span>{{ "Pregunta de alumno" if voz.rol == "alumno" else "Intervención" }} · <span class="quien">{{ voz.nombre }}</span></span><span class="tiempo">{{ t.inicio_s | mmss }}</span></summary>
+  {% else %}
+  <article class="turno c-{{ voz.tono }}">
+    <h3 class="quien">{{ voz.nombre }} <span class="secundario">({{ ROLES[voz.rol] }})</span></h3>
+  {% endif %}
+    {% for s in t.segmentos %}
+    <div class="segmento" id="s{{ s.id }}">
+      <button type="button" class="frase" data-t="{{ s.inicio_s }}"><span class="tiempo">{{ s.inicio_s | mmss }}</span><span>{{ s.texto }}</span></button>
+      {% if not en_marcha %}
+      <details class="corregir">
+        <summary aria-label="Corregir el texto de la frase de {{ s.inicio_s | mmss }}" title="Corregir texto"></summary>
+        <form method="post" action="/segmento/{{ s.id }}">
+          <textarea name="texto" rows="3" maxlength="{{ MAX_TEXTO }}" required aria-label="Texto de la frase">{{ s.texto }}</textarea>
+          <div class="acciones">
+            <button class="secundaria principal">Guardar</button>
+            <button type="reset" class="secundaria" data-cancelar>Cancelar</button>
+            {% if voces | length > 1 %}
+            <details class="desplegable a-la-derecha">
+              <summary class="secundaria">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 4.8a3.5 3.5 0 0 1 0 6.4M17.5 14.6A6 6 0 0 1 21 20"/></svg>Cambiar hablante
+              </summary>
+              <div class="voces" role="group" aria-label="Quién dice la frase de {{ s.inicio_s | mmss }}">
+                {% for v in voces.values() %}
+                <button class="c-{{ v.tono }}" name="hablante_id" value="{{ v.id }}"{% if v.id == s.hablante_id %} aria-current="true"{% endif %}><span class="punto"></span><span>{{ v.nombre }}</span></button>
+                {% endfor %}
+              </div>
+            </details>
+            {% endif %}
+          </div>
+        </form>
+      </details>
+      {% endif %}
+    </div>
+    {% endfor %}
+  {% if t.plegado %}</details>{% else %}</article>{% endif %}
+  {% endfor %}
+</section>
+
+<section class="panel" id="panel-hablantes">
+  {% if not voces %}<p class="secundario">Todavía no se han separado las voces.</p>{% endif %}
+
+  {% for v in avisos %}
+  <div class="sugerencia c-{{ v.tono }}">
+    <p><strong>¿Es también el profesor?</strong> <span class="quien">{{ v.nombre }}</span> habla mucho ({{ v.tiempo | mmss }} en total).</p>
+    <button type="button" class="secundaria" data-fragmentos="{{ v.muestra | tojson }}">▶ Muestra</button>
+    {% if not en_marcha %}
+    <form method="post" action="/hablante/{{ v.id }}/unir" data-confirmar="Todo lo de «{{ v.nombre }}» pasará a «{{ profesor.nombre }}» y no se puede deshacer. ¿Unir?">
+      <input type="hidden" name="destino_id" value="{{ profesor.id }}">
+      <button class="secundaria">Sí, unir con {{ profesor.nombre }}</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
+
+  {# Un solo formulario para todas las voces: sus campos están en cada tarjeta y apuntan aquí con form="voces". #}
+  {% if voces and not en_marcha %}<form id="voces" method="post" action="/grabacion/{{ g.id }}/hablantes"></form>{% endif %}
+  {% for v in voces.values() %}
+  <article class="voz c-{{ v.tono }}" id="h{{ v.id }}">
+    <div class="cabecera-voz">
+      {% if en_marcha %}<span class="punto"></span>{% else %}
+      <details class="paleta">
+        <summary aria-label="Cambiar el color de {{ v.nombre }}" title="Cambiar color"><span class="punto"></span></summary>
+        <div>
+          {% for codigo, nombre in COLORES.items() if codigo != v.tono %}<button class="c-{{ codigo }}" form="voces" name="color_{{ v.id }}" value="{{ codigo }}" aria-label="{{ nombre }}"><span></span></button>{% endfor %}
+        </div>
+      </details>
+      {% endif %}
+      <strong class="quien">{{ v.nombre }}</strong>
+      <span class="secundario">{{ ROLES[v.rol] }} · {{ v.tiempo | mmss }} hablando</span>
+      <button type="button" class="secundaria" data-fragmentos="{{ v.muestra | tojson }}"{% if not v.muestra %} disabled{% endif %}>▶ Muestra</button>
+    </div>
+    {% if not en_marcha %}
+    <div class="en-linea">
+      <input form="voces" name="nombre_{{ v.id }}" value="{{ v.nombre }}" maxlength="{{ MAX_NOMBRE }}" required aria-label="Nombre de {{ v.nombre }}">
+      <div class="roles" role="radiogroup" aria-label="Rol de {{ v.nombre }}">
+        {% for codigo, nombre in ROLES.items() %}<label><input class="solo-lector" type="radio" form="voces" name="rol_{{ v.id }}" value="{{ codigo }}"{% if codigo == v.rol %} checked{% endif %}><span>{{ nombre }}</span></label>{% endfor %}
+      </div>
+      {% if voces | length > 1 %}
+      <form class="a-la-derecha" method="post" action="/hablante/{{ v.id }}/unir" data-confirmar="Todo lo de «{{ v.nombre }}» pasará a «{destino}» y no se puede deshacer. ¿Unir?">
+        <details class="desplegable">
+          <summary class="secundaria">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v4a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v4M6 20v-4a4 4 0 0 1 4-4"/><path d="m15 17 3 3 3-3"/></svg>Unir con
+          </summary>
+          <div class="voces" role="group" aria-label="Unir {{ v.nombre }} con">
+            {% for otra in voces.values() if otra.id != v.id %}<button class="c-{{ otra.tono }}" name="destino_id" value="{{ otra.id }}"><span class="punto"></span><span>{{ otra.nombre }}</span></button>{% endfor %}
+          </div>
+        </details>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+  </article>
+  {% endfor %}
+
+  {% if voces %}<p class="ayuda">Al cambiar voces se actualizan la transcripción y la nota .md. El texto del resumen no se vuelve a generar.</p>{% endif %}
+</section>
+{% endblock %}

@@ -5,6 +5,7 @@ description = "Grabaciones de clase a notas ordenadas, todo en local"
 requires-python = "==3.11.*"
 dependencies = [
     "fastapi>=0.165.0",
+    "markdown-it-py>=4.3.0",
     "torch~=2.8.0",
     "torchaudio~=2.8.0",
     "torchvision~=0.23.0",

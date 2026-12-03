@@ -29,12 +29,36 @@ ip -4 -brief addr
 4. En el iPhone, en la misma Wi-Fi: `http://<IP-del-PC>:8001`. Desde Notas de voz: compartir → "Guardar en Archivos",
    y luego elegir ese archivo en la web.
 
+Al entrar verás el panel; para subir, el botón "Subir audio".
+
 Se para con `Ctrl+C`. Lo que estuviera a medias se retoma al volver a arrancar. Solo un `--workers` (el de por
 defecto) y sin `--reload`: la GPU es una.
 
 **Seguridad:** la web va por HTTP, sin cifrar, y el firewall de Fedora Workstation deja entrar al puerto 8001 desde
 cualquier red a la que estés conectado. Arranca el servidor solo en redes de confianza, usa una contraseña que no
 repitas en otro sitio y no abras puertos del router. Cambiar `BAMBOO_SECRET` cierra todas las sesiones.
+
+## El panel (en el PC)
+
+`http://localhost:8001` con el servidor arrancado.
+
+- **Clases:** todas las grabaciones por meses; filtro por asignatura (también en la barra lateral) y por fechas.
+- **Reproductor** fijo arriba: play/pausa, barra para moverte y velocidad (1×, 1,25×, 1,5×, 2×). El volumen es el del
+  sistema.
+- **Transcripción:** cada voz de un color. Pulsa una frase para oírla desde ese segundo. Mientras suena, la frase
+  actual se resalta y la pantalla la sigue (si te vas a leer otra parte, no te arrastra). Las intervenciones cortas
+  (menos de 20 s) de quien no es el profesor salen plegadas; "Desplegar todo" las abre de golpe (p. ej. en una
+  reunión).
+- **El lápiz** junto a cada frase: corrige el texto (sustituye al original, no se guarda copia) y lleva el botón
+  "Cambiar hablante", un menú para decir quién habla **en esa frase** (solo en esa): al pulsar un nombre se guarda
+  al momento, junto con el texto si lo has tocado.
+- **Hablantes:** "▶ Muestra" reproduce los 3 fragmentos más largos de una voz; ponle nombre y rol, o únela con otra
+  ("Unir con", no se puede deshacer). Al cambiar algo aparece arriba "Guardar cambios", que guarda todas las voces
+  a la vez (si sales sin guardar, el navegador avisa). Pulsando el puntito de color de una voz sale un menú pequeño para cambiarlo (9 colores);
+  si no se elige ninguno, el profesor va en verde.
+  Si una voz que no es el profesor habla mucho, sale el aviso "¿Es también el profesor?".
+- Cada cambio de voces o de texto rehace la nota `.md`. El **texto del resumen no se regenera** (llegará en la Fase 4).
+- Mientras una grabación se procesa se puede ver, pero no editar.
 
 ## Usar desde la terminal
 
@@ -62,7 +86,7 @@ uv run python tests/test_web.py
 
 ## Estado
 
-Fase 2 (web de subida y cola) construida y probada desde el móvil. Siguiente: Fase 3 (panel).
+Fase 3 (panel y hablantes) construida y con el audio probado en GNOME Web. Siguiente: Fase 4 (pulido).
 Pendiente: probar con ~10 min de clase real y varias voces, y con catalán real.
 
 Requisitos: `ffmpeg`, `uv`, Ollama (`sudo systemctl enable --now ollama`) y un token de lectura de Hugging Face

@@ -38,6 +38,13 @@ def construir_hablantes(segmentos: list[dict]) -> list[dict]:
     return hablantes
 
 
+def tono(hablante: dict) -> str:
+    """Color con el que se pinta una voz: el elegido a mano; si no, bambú para el profesor y el suyo para el resto."""
+    if hablante["color_elegido"]:
+        return hablante["color_elegido"]
+    return "bambu" if hablante["rol"] == "profesor" else hablante["color"]
+
+
 def agrupar_turnos(segmentos: list[dict]) -> list[dict]:
     """Une los segmentos seguidos del mismo hablante en un turno."""
     turnos: list[dict] = []

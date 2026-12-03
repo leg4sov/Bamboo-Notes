@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block titulo %}Clases{% endblock %}
+{% block contenido %}
+<div class="encabezado con-accion">
+  <h1>Clases</h1>
+  <a class="boton" href="/subir">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>Subir audio
+  </a>
+</div>
+
+<form class="filtros" method="get" action="/panel">
+  <label>Asignatura
+    <select name="asignatura">
+      <option value="">Todas</option>
+      {% for a in asignaturas %}<option value="{{ a.id }}"{% if a.id == elegida %} selected{% endif %}>{{ a.nombre }} ({{ a.total }})</option>{% endfor %}
+    </select>
+  </label>
+  <label>Desde <input type="date" name="desde" value="{{ desde }}"></label>
+  <label>Hasta <input type="date" name="hasta" value="{{ hasta }}"></label>
+  <button class="boton">Filtrar</button>
+  {% if elegida or desde or hasta %}<a href="/panel">Quitar filtros</a>{% endif %}
+</form>
+
+{% for mes, grabaciones in meses %}
+<h2 class="mes">{{ mes }}</h2>
+<ul class="lista">
+  {% for g in grabaciones %}
+  <li>
+    <a class="tarjeta" href="/grabacion/{{ g.id }}">
+      <span class="icono"></span>
+      <span class="datos">
+        <strong>{{ g.titulo or "Clase sin título todavía" }}</strong>
+        <span class="meta"><span class="punto c-{{ g.color }}"></span> {{ g.asignatura }} • {{ g.fecha | fecha }}</span>
+        <span class="fila">
+          <span class="chip{% if g.estado == 'error' %} mal{% endif %}">{{ ESTADOS[g.estado] }}</span>
+          {% if g.duracion_s %}<span class="duracion">{{ g.duracion_s | duracion }}</span>{% endif %}
+        </span>
+      </span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="secundario">{% if elegida or desde or hasta %}No hay clases con esos filtros.{% else %}Todavía no hay clases. <a href="/subir">Sube la primera</a>.{% endif %}</p>
+{% endfor %}
+{% endblock %}
