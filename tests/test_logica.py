@@ -1,11 +1,14 @@
 """Pruebas de la lógica pura: uv run python tests/test_logica.py"""
 
 import sys
+import tempfile
+import wave
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from bamboo import config, notes, speakers, summarize  # noqa: E402
+from bamboo import config, db, notes, pipeline, speakers, summarize, worker  # noqa: E402
 
 
 def seg(hablante, inicio, fin, texto="x"):
@@ -86,6 +89,57 @@ def test_nombre_seguro():
         ruta = notes.ruta_nota(malo, "2026-12-02", malo).resolve()
         assert ruta.is_relative_to(config.NOTAS_DIR.resolve()) and ruta.parent != config.NOTAS_DIR.resolve()
     assert len(notes.nombre_seguro("a" * 300)) == 80
+
+
+@contextmanager
+def datos_temporales():
+    """Base de datos y carpetas en un directorio de usar y tirar: nunca se toca data/."""
+    nombres = ("DATA_DIR", "AUDIO_DIR", "TMP_DIR", "NOTAS_DIR", "DB_PATH")
+    antes = {n: getattr(config, n) for n in nombres}
+    with tempfile.TemporaryDirectory() as carpeta:
+        raiz = Path(carpeta)
+        config.DATA_DIR, config.DB_PATH = raiz, raiz / "app.db"
+        config.AUDIO_DIR, config.TMP_DIR, config.NOTAS_DIR = raiz / "audio", raiz / "tmp", raiz / "notas"
+        try:
+            db.init()
+            yield raiz
+        finally:
+            for n, v in antes.items():
+                setattr(config, n, v)
+
+
+def silencio(ruta: Path) -> Path:
+    with wave.open(str(ruta), "wb") as w:
+        w.setparams((1, 2, 16000, 0, "NONE", ""))
+        w.writeframes(b"\0\0" * 16000)
+    return ruta
+
+
+def test_idioma_por_grabacion():
+    with datos_temporales() as raiz:
+        def subir(asignatura, idioma):
+            id_ = pipeline.crear_grabacion(silencio(raiz / "a.wav"), asignatura, "2026-12-02", None, None,
+                                           mover=True, idioma=idioma)
+            return db.grabacion(id_)["idioma"]
+
+        assert subir("Redes", "ca") == "ca"      # asignatura nueva: su idioma por defecto pasa a ser ca
+        assert subir("Redes", "en") == "en"      # cambio solo para este audio...
+        assert subir("Redes", None) == "ca"      # ...el de la asignatura sigue igual
+        assert subir("Inglés", None) == "es"
+        assert [(a["nombre"], a["idioma"]) for a in db.asignaturas()] == [("Inglés", "es"), ("Redes", "ca")]
+        assert [g["id"] for g in db.recientes(3)] == [4, 3, 2]
+
+
+def test_cola_y_recuperacion():
+    with datos_temporales() as raiz:
+        ids = [pipeline.crear_grabacion(silencio(raiz / "a.wav"), "Redes", "2026-12-02", None, None, mover=True)
+               for _ in range(4)]
+        db.actualizar_grabacion(ids[0], estado="listo")
+        db.actualizar_grabacion(ids[1], estado="transcribiendo")
+        db.actualizar_grabacion(ids[3], estado="error")
+        assert [worker.posicion(i) for i in ids] == [None, None, 2, None]  # la que está en marcha cuenta
+        assert worker.recuperar() == [ids[1], ids[2]]  # lo cortado vuelve a la cola; listo y error no
+        assert [worker.posicion(i) for i in ids] == [None, 1, 2, None]
 
 
 if __name__ == "__main__":

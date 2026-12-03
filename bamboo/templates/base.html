@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block titulo %}{% endblock %} · Bamboo Notes</title>
+  <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  {% block scripts %}{% endblock %}
+</head>
+<body{% if con_sesion %} class="con-lateral"{% endif %}>
+  <header class="lateral">
+    <a class="marca" href="/"><img src="/static/logo.svg" alt="" width="40" height="40">Bamboo Notes</a>
+    {% if con_sesion %}
+    <nav aria-label="Principal">
+      <a class="nav-activa" href="/subir" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>Subir audio
+      </a>
+    </nav>
+    <div class="pie-lateral">
+      <p class="local">Procesamiento local</p>
+      <form method="post" action="/logout"><button class="enlace">Salir</button></form>
+    </div>
+    {% endif %}
+  </header>
+  <main>{% block contenido %}{% endblock %}</main>
+</body>
+</html>

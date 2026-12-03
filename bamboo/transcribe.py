@@ -5,9 +5,11 @@ Contrato: por stdout solo salen líneas "@estado X"; el resultado va a un JSON.
 """
 
 import argparse
+import ctypes
 import gc
 import json
 import os
+import signal
 import sys
 import warnings
 from pathlib import Path
@@ -16,6 +18,9 @@ from bamboo import config
 
 
 def main() -> None:
+    # PR_SET_PDEATHSIG (1): si el proceso padre desaparece, aunque sea con kill -9, el kernel mata a este
+    # hijo. Así nunca queda uno huérfano ocupando la GPU. Solo Linux.
+    ctypes.CDLL(None).prctl(1, signal.SIGKILL)
     # stdout es el canal con el padre: se guarda aparte y todo lo que impriman las librerías va a stderr.
     canal = os.fdopen(os.dup(1), "w")
     os.dup2(2, 1)

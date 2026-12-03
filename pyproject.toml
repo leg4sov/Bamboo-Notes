@@ -4,9 +4,11 @@ version = "0.1.0"
 description = "Grabaciones de clase a notas ordenadas, todo en local"
 requires-python = "==3.11.*"
 dependencies = [
+    "fastapi>=0.165.0",
     "torch~=2.8.0",
     "torchaudio~=2.8.0",
     "torchvision~=0.23.0",
+    "uvicorn>=0.55.0",
     "whisperx>=3.8.6,<3.9",
 ]
 

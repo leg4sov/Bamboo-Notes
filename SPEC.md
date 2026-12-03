@@ -50,7 +50,8 @@ Estados visibles: `en cola → convirtiendo → transcribiendo → separando voc
 
 1. **Recibir** el archivo, guardarlo con nombre UUID (nunca con el nombre original).
 2. **Convertir** con ffmpeg a WAV mono 16 kHz.
-3. **Transcribir** con WhisperX. Idioma: el de la asignatura (por defecto español).
+3. **Transcribir** con WhisperX. Idioma: el de la grabación. Cada asignatura tiene un idioma por defecto
+   (español si no se dice otro); al subir un audio se puede cambiar solo para esa grabación.
    Usar el **vocabulario de la asignatura** como `initial_prompt` (ej.: "OSI, TCP, VLAN, subred").
 4. **Alinear y separar hablantes** (pyannote). Si al subir indiqué el nº aproximado de personas,
    pasarlo como `min_speakers`/`max_speakers`.
@@ -117,7 +118,11 @@ Paleta base (definir como variables CSS en un solo sitio; ajustable):
 | Texto secundario | `#6B7369` | `#A3AC9F` |
 | Bordes | `#DDE3D7` | `#2F382D` |
 
+- Botón principal: verde claro (`#A5BF7F` en claro, `#8DBF68` en oscuro) con texto oscuro. El `#4F7A30`
+  queda para enlaces y foco; iconos, pasos y barra de progreso usan un verde más oscuro (`#3A5A24`).
 - El texto blanco solo va sobre el verde oscuro `#4F7A30` (contraste suficiente), nunca sobre los verdes claros.
+- La interfaz sigue el estilo visual de `referencias_visuales/` (tarjetas, iconos, barra lateral en el PC,
+  paso a paso al procesar). Son guía de estilo: no añaden funciones.
 - Colores de hablantes: el **profesor usa el verde bambú**; el resto, una paleta de 6 tonos apagados
   que combinen con el verde (azul pizarra, ocre, terracota, ciruela, turquesa, gris cálido),
   legibles en claro y oscuro.
@@ -127,8 +132,8 @@ Paleta base (definir como variables CSS en un solo sitio; ajustable):
 
 ### Web de subida (`/subir`, pensada para el móvil)
 - Botón grande para elegir el archivo (`accept="audio/*,.m4a"`).
-- Asignatura (desplegable + crear nueva), fecha (por defecto hoy, editable), título (opcional),
-  nº aproximado de personas (opcional).
+- Asignatura (desplegable + crear nueva), idioma de la clase (viene el de la asignatura; cambiarlo vale
+  solo para ese audio), fecha (por defecto hoy, editable), título (opcional), nº aproximado de personas (opcional).
 - Barra de progreso de subida real.
 - Al terminar: "Recibido · en cola (posición N)".
 - Debajo, las últimas 5 subidas con su estado.
@@ -142,7 +147,7 @@ Paleta base (definir como variables CSS en un solo sitio; ajustable):
   - Reproductor de audio fijo arriba.
   - Pestañas: **Resumen** · **Transcripción** · **Hablantes**.
   - Botones: reintentar, regenerar resumen, borrar (con confirmación), descargar `.md`.
-- **Ajustes de asignatura**: nombre, color, idioma y vocabulario.
+- **Ajustes de asignatura**: nombre, color, idioma por defecto y vocabulario.
 
 ## 8. "App de escritorio"
 
@@ -153,7 +158,7 @@ Añadir un lanzador `.desktop` + script que arranca el servidor si no está corr
 ## 9. Seguridad
 
 - Contraseña única (en `.env`), sesión con cookie de larga duración. Protege `/subir` y `/panel`.
-- El servidor escucha en `0.0.0.0:8000` (accesible desde la red local y desde Tailscale).
+- El servidor escucha en `0.0.0.0:8001` (accesible desde la red local y desde Tailscale).
 - Límite de tamaño de subida (500 MB) y comprobación de que el archivo es audio
   (extensión + `ffprobe`), no solo el tipo MIME.
 - Nunca usar el nombre del archivo subido en rutas. Nada de ejecutar nada que venga del usuario.
@@ -163,7 +168,7 @@ Añadir un lanzador `.desktop` + script que arranca el servidor si no está corr
 ## 10. Estructura de datos (orientativa)
 
 - `asignaturas(id, nombre, color, idioma, vocabulario)`
-- `grabaciones(id, asignatura_id, titulo, fecha, duracion_s, n_personas, estado, error, creada_en)`
+- `grabaciones(id, asignatura_id, titulo, fecha, idioma, duracion_s, n_personas, estado, error, creada_en)`
 - `hablantes(id, grabacion_id, etiqueta, nombre, rol, color)`
 - `segmentos(id, grabacion_id, hablante_id, inicio_s, fin_s, texto)`
 - Archivos: `data/audio/<uuid>.<ext>`, `data/notas/...md`, `data/app.db`

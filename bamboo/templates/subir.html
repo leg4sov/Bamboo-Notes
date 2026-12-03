@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block titulo %}Subir audio{% endblock %}
+{% block scripts %}<script src="/static/subir.js" defer></script>{% endblock %}
+{% block contenido %}
+<div class="encabezado">
+  <h1>Subir audio</h1>
+  <p class="entradilla">Convierte la grabación de tu clase en un resumen y una transcripción.</p>
+</div>
+
+<div class="columnas">
+<section>
+<form class="pila" id="formulario" data-max-bytes="{{ max_bytes }}">
+  <label class="zona" id="zona">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
+    <strong>Elegir grabación</strong>
+    <span>Desde Archivos del iPhone o del ordenador</span>
+    <input class="solo-lector" type="file" id="archivo" accept="audio/*,.m4a">
+  </label>
+  <div class="ficha" id="ficha" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M12 16.5V11l3 1"/><circle cx="10.5" cy="16.5" r="1.5"/></svg>
+    <div><strong id="nombre-archivo"></strong><br><span id="tamano-archivo"></span></div>
+    <button type="button" class="enlace" id="quitar" aria-label="Quitar el archivo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+
+  <label class="campo" for="asignatura">Asignatura</label>
+  <select id="asignatura" name="asignatura">
+    {% for a in asignaturas %}<option value="{{ a.nombre }}" data-idioma="{{ a.idioma }}">{{ a.nombre }}</option>{% endfor %}
+    <option value="">+ Nueva…</option>
+  </select>
+  <input id="nueva" name="nueva_asignatura" maxlength="80" placeholder="Nombre de la asignatura" aria-label="Nombre de la asignatura nueva" hidden>
+
+  <label class="campo" for="idioma">Idioma de esta clase</label>
+  <select id="idioma" name="idioma">
+    {% for codigo, nombre in idiomas.items() %}<option value="{{ codigo }}">{{ nombre }}</option>{% endfor %}
+  </select>
+  <p class="ayuda" id="ayuda-idioma"></p>
+
+  <label class="campo" for="fecha">Fecha</label>
+  <input type="date" id="fecha" name="fecha" value="{{ hoy }}" required>
+
+  <label class="campo" for="titulo">Título <span class="secundario">(opcional)</span></label>
+  <input id="titulo" name="titulo" maxlength="200" placeholder="Si lo dejas vacío, se genera solo">
+
+  <label class="campo" for="personas">Personas que hablan <span class="secundario">(opcional, aproximado)</span></label>
+  <input type="number" id="personas" name="personas" min="1" max="50" inputmode="numeric">
+
+  <button class="boton" id="enviar">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>Subir audio
+  </button>
+</form>
+
+<div class="progreso" id="progreso" hidden>
+  <progress id="barra" max="100" value="0" aria-label="Progreso de la subida"></progress>
+  <span id="porcentaje">0 %</span>
+</div>
+<p class="aviso" id="aviso" role="status" hidden></p>
+
+</section>
+
+<section>
+  <h2>Últimas subidas</h2>
+  <p class="secundario" id="estado-lista">Cargando…</p>
+  <ul class="lista" id="recientes"></ul>
+</section>
+</div>
+{% endblock %}

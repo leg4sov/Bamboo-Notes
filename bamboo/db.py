@@ -37,18 +37,28 @@ def init() -> None:
                 con.executescript(f"BEGIN;\n{sql.read_text()}\nPRAGMA user_version = {numero};\nCOMMIT;")
 
 
-def asignatura_id(nombre: str, idioma: str | None = None) -> int:
-    """Devuelve el id de la asignatura, creándola si no existe. Si se indica idioma, se le asigna."""
+def asignatura(nombre: str, idioma: str | None = None) -> dict:
+    """La asignatura con ese nombre, creándola si no existe. 'idioma' solo se usa al crearla:
+    queda como su idioma por defecto y nunca cambia el de una que ya existe."""
     with conectar() as con:
-        fila = con.execute("SELECT id FROM asignaturas WHERE nombre = ?", (nombre,)).fetchone()
-        if fila:
-            if idioma:
-                con.execute("UPDATE asignaturas SET idioma = ? WHERE id = ?", (idioma, fila["id"]))
-            return fila["id"]
         total = con.execute("SELECT COUNT(*) FROM asignaturas").fetchone()[0]
-        color = config.PALETA[total % len(config.PALETA)]
-        return con.execute("INSERT INTO asignaturas (nombre, color, idioma) VALUES (?, ?, ?)",
-                           (nombre, color, idioma or "es")).lastrowid
+        con.execute("INSERT OR IGNORE INTO asignaturas (nombre, color, idioma) VALUES (?, ?, ?)",
+                    (nombre, config.PALETA[total % len(config.PALETA)], idioma or "es"))
+        return dict(con.execute("SELECT * FROM asignaturas WHERE nombre = ?", (nombre,)).fetchone())
+
+
+def asignaturas() -> list[dict]:
+    with conectar() as con:
+        return [dict(f) for f in con.execute("SELECT * FROM asignaturas ORDER BY nombre COLLATE NOCASE")]
+
+
+def recientes(cuantas: int = 5) -> list[dict]:
+    """Las últimas subidas, la más nueva primero."""
+    with conectar() as con:
+        return [dict(f) for f in con.execute(
+            "SELECT g.id, g.titulo, g.fecha, g.estado, g.error, g.idioma, g.duracion_s, a.nombre AS asignatura "
+            "FROM grabaciones g JOIN asignaturas a ON a.id = g.asignatura_id ORDER BY g.id DESC LIMIT ?",
+            (cuantas,))]
 
 
 def insertar_grabacion(**campos) -> int:
@@ -68,7 +78,7 @@ def actualizar_grabacion(id_: int, **campos) -> None:
 def grabacion(id_: int) -> dict | None:
     with conectar() as con:
         fila = con.execute(
-            "SELECT g.*, a.nombre AS asignatura, a.idioma, a.vocabulario "
+            "SELECT g.*, a.nombre AS asignatura, a.vocabulario "
             "FROM grabaciones g JOIN asignaturas a ON a.id = g.asignatura_id WHERE g.id = ?", (id_,)).fetchone()
     return dict(fila) if fila else None
 

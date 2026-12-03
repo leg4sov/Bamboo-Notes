@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block titulo %}Entrar{% endblock %}
+{% block contenido %}
+<div class="acceso">
+  <h1>Entrar</h1>
+  <p class="entradilla">Tus clases se procesan en tu propio ordenador.</p>
+  <form class="pila" method="post" action="/login">
+    <label class="campo" for="password">Contraseña</label>
+    <input type="password" id="password" name="password" autocomplete="current-password" required autofocus>
+    {% if error %}<p class="aviso mal" role="alert">{{ error }}</p>{% endif %}
+    <button class="boton">Entrar</button>
+  </form>
+</div>
+{% endblock %}

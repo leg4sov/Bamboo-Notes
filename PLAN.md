@@ -43,7 +43,8 @@ bamboo_notes/
 │   ├── config.py              # lee .env + constantes globales (rutas, límites, paleta)
 │   ├── db.py                  # conexión SQLite, migraciones, consultas
 │   ├── migraciones/
-│   │   └── 001_inicial.sql    # esquema inicial (§2)
+│   │   ├── 001_inicial.sql    # esquema inicial (§2)
+│   │   └── 002_idioma_grabacion.sql  # idioma por grabación (D22)
 │   ├── audio.py               # ffprobe (validar + duración) y ffmpeg (→ WAV 16 kHz mono)
 │   ├── transcribe.py          # PROCESO HIJO: WhisperX + alineado + pyannote → JSON
 │   ├── speakers.py            # lógica pura: turnos, profesor, colores, plegado, avisos, min/max hablantes
@@ -73,7 +74,8 @@ bamboo_notes/
 ├── scripts/
 │   └── fase0_prueba.py        # Fase 0: transcribe+separa un audio y mide tiempo y VRAM máx.
 ├── tests/
-│   └── test_logica.py         # asserts sobre funciones puras (§9)
+│   ├── test_logica.py         # lógica pura, y cola e idioma con una BD temporal (§11)
+│   └── test_web.py            # acceso y subida contra un servidor temporal, sin GPU (§11)
 ├── packaging/                 # Fase 5
 │   ├── bamboo.service         # unidad systemd --user
 │   ├── bamboo-notes.sh        # arranca el servicio si hace falta y abre el panel
@@ -347,9 +349,8 @@ def main():
     escribir JSON
 ```
 
-- El padre guarda la referencia al `Popen` en curso; en el apagado del servidor (lifespan) hace
-  `terminate()` para no dejar un hijo huérfano usando la GPU.
-  `# ponytail: un kill -9 del servidor sí dejaría el hijo vivo; añadir PR_SET_PDEATHSIG si pasa.`
+- Para no dejar un hijo huérfano usando la GPU, el hijo pide al kernel que lo mate si el padre desaparece
+  (`PR_SET_PDEATHSIG`), y se lanza en sesión propia para que el `Ctrl+C` no le llegue antes que al padre (D23).
 - Timeout generoso (p. ej. 3 × duración del audio + 10 min) para que un cuelgue no bloquee la cola.
 
 ### 4.4 Errores legibles
@@ -375,11 +376,12 @@ def arrancar() -> None
     1) UPDATE grabaciones SET estado='en_cola' WHERE estado IN ('convirtiendo','transcribiendo',
        'separando_voces','resumiendo')   ← si el servidor se cayó a medias, no se quedan colgadas
     2) encolar todas las 'en_cola' por id ascendente
-    3) lanzar un threading.Thread(daemon=True) que hace: while True: id = _cola.get(); pipeline.run(id)"""
+    3) lanzar un threading.Thread(daemon=True) que hace: while True: id = _cola.get(); pipeline.run(id)
+    Antes: coge un bloqueo (data/servidor.lock) para que no haya dos servidores, y vacía data/tmp/ (D24)."""
 
 def encolar(grabacion_id: int) -> None
 def posicion(grabacion_id: int) -> int
-    """Se calcula desde la BD (nº de 'en_cola' con id menor + 1 si hay una en proceso), no desde la Queue."""
+    """Se calcula desde la BD: 1 + las 'en_cola' con id menor + la que esté en proceso. No desde la Queue."""
 ```
 
 **Importante:** Uvicorn con **un solo worker** y **sin `--reload`** en uso normal. Con varios workers
@@ -525,7 +527,7 @@ Si el nombre ya existe para otra grabación → sufijo ` (2)`.
 | POST | `/logout` | borra cookie | redirect `/login` |
 | GET | `/` | | redirect `/panel` |
 | GET | `/subir` | página móvil | HTML |
-| POST | `/api/subir?ext=&asignatura=&nueva_asignatura=&fecha=&titulo=&personas=` | **cuerpo = bytes del archivo** (ver 8.3) | JSON `{id, posicion}` |
+| POST | `/api/subir?ext=&asignatura=&nueva_asignatura=&idioma=&fecha=&titulo=&personas=` | **cuerpo = bytes del archivo** (ver 8.3) | JSON `{id, posicion}` |
 | GET | `/api/recientes` | últimas 5 subidas con estado | JSON |
 | GET | `/panel?asignatura=&desde=&hasta=` | barra lateral + lista agrupada por mes | HTML |
 | GET | `/grabacion/{id}` | vista con pestañas | HTML |
@@ -553,11 +555,10 @@ lo vea, así que no puedes cortar a los 500 MB ni controlar dónde se escribe.
 1. Cliente: `XMLHttpRequest` (no `fetch`: `fetch` no da progreso de subida) con `xhr.send(file)`,
    metadatos en la query string, `xhr.upload.onprogress` → barra real.
 2. Servidor: validar `ext` contra `EXTENSIONES_AUDIO`; si hay `Content-Length` > límite → 413 sin leer.
-3. `async for chunk in request.stream()` → escribir en `data/audio/<uuid>.part` contando bytes;
-   si se pasa de `MAX_SUBIDA_BYTES` → borrar `.part` y 413. **No fiarse de `Content-Length`.**
-4. `audio.probar(.part)` con ffprobe (¿tiene pista de audio? duración) → si no, borrar y 400.
-5. `pipeline.crear_grabacion(..., mover=True)` → `worker.encolar(id)` → `{id, posicion}`.
-6. Cualquier excepción → el `.part` se borra en `finally`.
+3. `async for chunk in request.stream()` → escribir en `data/tmp/subida-<uuid>.<ext>` contando bytes;
+   si se pasa de `MAX_SUBIDA_BYTES` → borrar el temporal y 413. **No fiarse de `Content-Length`.**
+4. `pipeline.crear_grabacion(..., mover=True)` valida con ffprobe y mueve a `data/audio/` → `{id, posicion}`.
+5. Pase lo que pase, el temporal se borra en `finally`.
 
 ### 8.4 Audio en el panel — **[VERIFICAR] en Fase 3**
 
@@ -580,18 +581,20 @@ lo vea, así que no puedes cortar a los 500 MB ni controlar dónde se escribe.
 |---|---|---|
 | `bambu` (profesor) | `#4F7A30` | `#8DBF68` |
 | `pizarra` | `#4A6A8A` | `#8FB0D0` |
-| `ocre` | `#9A741C` | `#D6B25E` |
-| `terracota` | `#A85A3C` | `#E0957A` |
+| `ocre` | `#82621A` | `#D6B25E` |
+| `terracota` | `#9C5136` | `#E0957A` |
 | `ciruela` | `#7A4A72` | `#C192B8` |
-| `turquesa` | `#2F7F7A` | `#74C2BC` |
-| `gris` | `#7A7267` | `#B8AFA3` |
+| `turquesa` | `#276C68` | `#74C2BC` |
+| `gris` | `#6B645A` | `#B8AFA3` |
 
 - Clases `.c-<token>` que fijan `--color` y se usan en el punto, el borde del turno y el nombre.
 
 ### 9.2 Páginas
-- **base.html**: logo SVG + "Bamboo Notes", enlaces Panel / Subir, `<meta viewport>`.
+- **base.html**: logo SVG + "Bamboo Notes", `<meta viewport>`. Cabecera en el móvil; barra lateral desde 62rem
+  (en la Fase 3 se le añaden Clases y asignaturas). Estilo de `referencias_visuales/` (D20).
 - **subir.html**: botón grande `<input type="file" accept="audio/*,.m4a">`; `<select>` de asignatura
-  con opción "+ Nueva…" que muestra un `<input>`; `<input type="date">` con hoy por defecto;
+  con opción "+ Nueva…" que muestra un `<input>`; `<select>` de idioma (viene el de la asignatura, D22);
+  `<input type="date">` con hoy por defecto;
   título y nº de personas opcionales; `<progress>`; mensaje "Recibido · en cola (posición N)";
   lista de las últimas 5 (sondeo cada 5 s a `/api/recientes`).
 - **panel.html**: barra lateral (asignaturas con punto de color y nº, "Todas"); filtros de fechas con
@@ -656,12 +659,12 @@ implementar, comprobar el "hecho cuando", enseñar el resultado y **un commit po
   `--id N` no re-transcribe.
 
 ### Fase 2 — Web de subida + cola + estados
-- [ ] `worker.py`, `web.py` (auth, `/login`, `/subir`, `/api/subir`, `/api/recientes`, `/healthz`),
+- [x] `worker.py`, `web.py` (auth, `/login`, `/subir`, `/api/subir`, `/api/recientes`, `/healthz`),
       `base.html`, `login.html`, `subir.html`, `subir.js`, `style.css` (paleta completa ya), `logo.svg`.
-- [ ] Arranque: `uv run uvicorn bamboo.web:app --host 0.0.0.0 --port 8000` (1 worker, sin `--reload`).
-- [ ] **[VERIFICAR] Firewall de Fedora**: mirar `firewall-cmd --get-active-zones` y `firewall-cmd --list-all`.
+- [x] Arranque: `uv run uvicorn bamboo.web:app --host 0.0.0.0 --port 8001` (1 worker, sin `--reload`).
+- [x] **[VERIFICAR] Firewall de Fedora**: mirar `firewall-cmd --get-active-zones` y `firewall-cmd --list-all`.
       La zona por defecto de Fedora Workstation (`FedoraWorkstation`) suele permitir entrada TCP/UDP en los
-      puertos 1025-65535. Si es así, el 8000 **ya está abierto en cualquier red** a la que se conecte el portátil
+      puertos 1025-65535. Si es así, el puerto de la app **ya está abierto en cualquier red** a la que se conecte el portátil
       (Wi-Fi del instituto, viajes, cafeterías), protegido solo por la contraseña. Explicarle la consecuencia a
       Oleg y que **él decida** (p. ej. zona más restrictiva para redes públicas). No cambiar el firewall por tu cuenta.
 - **Hecho cuando**: desde el iPhone por Wi-Fi subo un audio, veo la barra de progreso, "en cola (posición N)"
@@ -681,19 +684,24 @@ implementar, comprobar el "hecho cuando", enseñar el resultado y **un commit po
 
 ### Fase 5 — Escritorio + acceso remoto
 - [ ] `packaging/bamboo.service` (systemd `--user`, `Restart=on-failure`; logs con `journalctl --user -u bamboo`).
+      `KillMode=mixed`: así `stop` avisa solo al servidor y la grabación en curso no queda en `error` (D23).
+- [ ] **Revisar el firewall con Oleg** antes de dejar el servicio permanente: el servidor quedaría arrancado
+      también en redes ajenas.
 - [ ] `packaging/bamboo-notes.sh`: si `/healthz` no responde → `systemctl --user start bamboo`, esperar a que
-      responda, abrir `http://localhost:8000/panel`.
+      responda, abrir `http://localhost:8001/panel`.
 - [ ] `bamboo-notes.desktop` en `~/.local/share/applications/`, `manifest.webmanifest` (`start_url: /panel`,
       `display: standalone`) e iconos PNG 192/512 generados desde `logo.svg` (`rsvg-convert`).
-- [ ] README: guía corta de Tailscale (instalar en PC e iPhone, entrar por `http://<nombre-del-pc>:8000`).
-      **[VERIFICAR]** en qué zona de firewalld queda `tailscale0` y si deja pasar el 8000. **No abrir puertos del router.**
+- [ ] README: guía corta de Tailscale (instalar en PC e iPhone, entrar por `http://<nombre-del-pc>:8001`).
+      **[VERIFICAR]** en qué zona de firewalld queda `tailscale0` y si deja pasar el 8001. **No abrir puertos del router.**
 - **Hecho cuando**: abro el panel desde el menú de GNOME y subo un audio desde fuera de casa.
 
 ---
 
 ## 11. Tests (`tests/test_logica.py`)
 
-Solo lógica pura, con `assert`, ejecutable con `uv run python tests/test_logica.py` (sin pytest).
+Con `assert` y sin pytest. `tests/test_logica.py`: lógica pura, más cola, recuperación e idioma con una BD
+temporal. `tests/test_web.py`: acceso, límites de subida y archivo falso contra un servidor temporal, con la cola
+desactivada. Ninguno usa la GPU ni toca `data/`.
 Con datos inventados de pocos segmentos:
 
 - `construir_hablantes`: el de más tiempo es profesor; colores en orden; `DESCONOCIDO` es `otro`.
@@ -800,3 +808,53 @@ donde difieran del SPEC, mandan estas (no hace falta volver a preguntar).
   Después, aviso de examen en su sección en 6 de 6, aunque aún añade a veces algún matiz que no se dijo.
 - Una grabación procesada con el idioma equivocado no se arregla con `--id N` (D3). Una clase que mezcle
   castellano y catalán se transcribe forzando un solo idioma.
+
+### Fase 2: decisiones aprobadas por Oleg (2026-12-02)
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D20 | 2026-12-02 | `referencias_visuales/` es solo guía de estilo. Botón principal verde claro `#A5BF7F` (medido en las imágenes) con texto oscuro (cambia SPEC §7). Las páginas siguen su estilo: titulares casi negros, tarjetas con icono, paso a paso al procesar y, en el PC, barra lateral y dos columnas | decisión de Oleg; la búsqueda, la forma de onda, el % y la velocidad no se añaden |
+| D21 | 2026-12-02 | Puerto **8001** (cambia SPEC §9) | el 8000 lo usa otro proyecto de Oleg |
+| D22 | 2026-12-02 | Idioma por grabación (`grabaciones.idioma`). `asignaturas.idioma` es el de por defecto: se fija al crear la asignatura y cambiarlo al subir (web o `--idioma`) vale solo para ese audio. Sustituye lo de "van por asignatura" de D16 | requisito de Oleg |
+
+### Fase 2: decisiones técnicas tomadas al construir (2026-12-02, aprobadas por Oleg el 2026-12-03)
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D23 | 2026-12-02 | El proceso de transcripción usa `PR_SET_PDEATHSIG` y sesión propia (ffmpeg también sesión propia) en vez de `terminate()` en el lifespan | cubre SIGTERM, Ctrl+C y `kill -9` sin banderas de apagado, y la grabación queda a medias para retomarse |
+| D24 | 2026-12-02 | Un solo servidor a la vez (`flock` sobre `data/servidor.lock`); al arrancar se vacía `data/tmp/` | un segundo servidor reiniciaba la grabación en curso del primero |
+| D25 | 2026-12-02 | `/login` limita el cuerpo a 10 KB y deja probar como mucho una contraseña errónea por segundo en total | es la única parte pública; con solo `sleep(1)` se podían probar muchas en paralelo |
+| D26 | 2026-12-02 | Tonos `ocre`, `terracota`, `turquesa` y `gris` algo más oscuros en claro (§9.1) | contraste de texto ≥ 4,5:1 sobre los tres fondos |
+
+### Fase 2: verificado en la máquina (2026-12-02)
+
+- Instalados `fastapi` 0.165.0 y `uvicorn` 0.55.0 (10 paquetes, 3,1 MB); torch y whisperx no cambiaron.
+- Servidor temporal con GPU y voz sintética de 2 minutos: SIGTERM, Ctrl+C y `kill -9` durante la transcripción →
+  0 procesos de transcripción vivos, VRAM de vuelta a 13 MiB, y al arrancar se retoma hasta `listo`.
+  Ctrl+C y SIGTERM/`kill -9` a la CLI tampoco dejan huérfanos.
+- 501 MB: con `Content-Length` se rechaza sin leer nada; troceado se corta al pasar el límite. Memoria del
+  servidor: máximo 59 MB, sin temporales sobrantes. Un `.txt` renombrado a `.m4a` se rechaza.
+- Migración 002 probada sobre una copia de la base de datos real (3 grabaciones, todas conservadas).
+- Página en el navegador integrado a 375 px, claro y oscuro: subida, mensaje de posición, lista y error.
+- Firewall: zona `FedoraWorkstation` activa en `wlp3s0`, con 1025-65535 TCP/UDP abiertos. **No se ha tocado.**
+  La web va por HTTP sin cifrar: en redes compartidas se podría capturar la contraseña.
+- Estilo según las referencias: comprobado a 375 px (claro y oscuro) y 1280 px con datos de muestra, sin
+  desbordamiento horizontal ni errores de consola. La tarjeta muestra además la duración.
+- Firewall: Oleg elige **no tocarlo** (opción A: arrancar el servidor solo en casa). Revisarlo en la Fase 5.
+- Prueba desde el móvil por Wi-Fi (Oleg, 2026-12-02): subida de un `.m4a` de 40 s, la carga y el progreso se
+  vieron bien según Oleg, y la nota quedó creada unos 45 s después.
+- Calidad en esa prueba (dos voces, charla corta con solape a propósito; analizado sobre una copia):
+  - La señal no parece la causa: margen voz/ruido ~30 dB, sin saturación.
+  - Texto: se entiende, con fallos confirmados por Oleg: "Yo soy Oleg" salió "Yole" y "bueno, [compañero], di algo" salió
+    "[compañero] Diego".
+    - Con `initial_prompt="Oleg."` el nombre sale bien. Con `"Oleg, [compañero]."` también, pero cambia "una cosa" por "cosas".
+    - "di algo" no se recuperó en ninguna variante probada (por lotes, en orden con beam 5, recortando la frase).
+    - Con OK de Oleg se puso `vocabulario='Oleg.'` en las tres asignaturas existentes (las nuevas nacen sin pista).
+      Aún no hay pantalla para editarlo (Fase 4). **Pendiente:** comprobarlo con una subida nueva por la web.
+  - Voces: limitar a 2 da los mismos turnos que 1-3. Fallos probables en frases de menos de 1 s y en los 4,6 s de
+    solape (la transcripción es una sola línea de texto).
+  - Posible mejora (Fase 3/4): en el solape, la voz por palabra no coincide a veces con la de la frase, y
+    `transcribe.py` solo guarda la de la frase. Partir la frase donde cambia la voz podría ayudar; con este audio no
+    se puede saber cuál de las dos etiquetas es la correcta.
+  - Resumen: inventa contenido (plataforma, avisos, dudas). Recibió 40 s sin materia, con una voz marcada
+    `PROFESOR` (la que más habla) y la otra `[PREGUNTA DE ALUMNO]`, dentro de un prompt que da por hecho una clase.

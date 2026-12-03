@@ -43,8 +43,9 @@ def crear_grabacion(ruta_origen: Path, asignatura: str, fecha: str, titulo: str 
     destino = config.AUDIO_DIR / f"{identificador}.{ext}"  # nunca el nombre original
     (shutil.move if mover else shutil.copyfile)(ruta_origen, destino)
     try:
+        materia = db.asignatura(asignatura.strip() or "General", idioma)
         return db.insertar_grabacion(
-            uuid=identificador, ext=ext, asignatura_id=db.asignatura_id(asignatura.strip() or "General", idioma),
+            uuid=identificador, ext=ext, asignatura_id=materia["id"], idioma=idioma or materia["idioma"],
             titulo=(titulo or "").strip() or None, fecha=fecha, duracion_s=duracion, n_personas=n_personas)
     except Exception:
         destino.unlink(missing_ok=True)
@@ -84,7 +85,11 @@ def _transcribir(g: dict, wav: Path) -> list[dict]:
 
     # stderr a un archivo, nunca a una tubería: si nadie la vacía, el hijo se queda bloqueado.
     with open(log, "w") as errores:
-        proceso = subprocess.Popen(orden, cwd=config.RAIZ, stdout=subprocess.PIPE, stderr=errores, text=True)
+        # Sesión propia: el Ctrl+C de la terminal no le llega al hijo. Si le llegara, moriría antes que el
+        # servidor y la grabación quedaría en 'error' en vez de retomarse. De matarlo se encarga el padre
+        # (o el kernel, si el padre desaparece: ver transcribe.py).
+        proceso = subprocess.Popen(orden, cwd=config.RAIZ, stdout=subprocess.PIPE, stderr=errores, text=True,
+                                   start_new_session=True)
 
         def cancelar():
             caducado.set()
@@ -176,7 +181,7 @@ def main() -> None:
     p.add_argument("--id", type=int, help="reprocesar una grabación existente")
     p.add_argument("--asignatura", default="General")
     p.add_argument("--idioma", choices=config.IDIOMAS,
-                   help="idioma de la clase; se guarda en la asignatura (nuevas: es)")
+                   help="idioma de esta grabación (por defecto, el de la asignatura; una nueva se queda con él)")
     p.add_argument("--fecha", default=date.today().isoformat(), help="AAAA-MM-DD (por defecto, hoy)")
     p.add_argument("--titulo", help="si no se pone, lo genera Ollama")
     p.add_argument("--personas", type=int, help="número aproximado de personas")

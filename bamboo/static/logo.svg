@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="346 346 561 561" role="img" aria-label="Bamboo Notes">
+  <!-- Tres cañas; los huecos entre tramos son los nudos (transparentes, valen en claro y oscuro). -->
+  <g fill="#98BA7B"><rect x="450" y="588" width="85" height="134" rx="16"/><rect x="450" y="740" width="85" height="154" rx="16"/></g>
+  <g fill="#8DAF70"><rect x="582" y="359" width="90" height="158" rx="16"/><rect x="582" y="535" width="90" height="159" rx="16"/><rect x="582" y="712" width="90" height="182" rx="16"/></g>
+  <g fill="#A9C88A"><rect x="719" y="478" width="84" height="200" rx="16"/><rect x="719" y="696" width="84" height="198" rx="16"/></g>
+</svg>

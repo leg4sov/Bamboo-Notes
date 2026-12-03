@@ -31,6 +31,7 @@ def a_wav(origen: Path, destino: Path) -> None:
     r = subprocess.run(
         ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *ENTRADA_SEGURA, "-i", str(Path(origen).resolve()),
          "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(destino)],
-        capture_output=True, text=True, timeout=3600)
+        # sesión propia: un Ctrl+C al servidor no debe dejar la grabación en 'error' (se retoma al arrancar)
+        capture_output=True, text=True, timeout=3600, start_new_session=True)
     if r.returncode != 0:
         raise config.ErrorBamboo(f"No se pudo convertir el audio: {r.stderr.strip()[-300:]}")
