@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "_controles.html" import menu, colores, notas %}
+{% block titulo %}Ajustes de {{ a.nombre }}{% endblock %}
+
+{% block contenido %}
+<div class="encabezado">
+  <a class="volver" href="/panel?asignatura={{ a.id }}">← Clases de {{ a.nombre }}</a>
+  <h1>Ajustes de la asignatura</h1>
+</div>
+{% if error %}<p class="aviso mal" role="alert">{{ error }}</p>{% elif guardado %}<p class="aviso" role="status">Guardado.</p>{% endif %}
+
+<form class="ajustes" method="post" action="/asignatura/{{ a.id }}">
+  <div class="bloques">
+    <section class="bloque pila">
+      <h2>Asignatura</h2>
+      <label class="campo" for="nombre">Nombre y color</label>
+      <div class="nombre-color">
+        {{ colores("color", a.color) }}
+        <input id="nombre" name="nombre" value="{{ a.nombre }}" maxlength="80" required>
+      </div>
+
+      <p class="campo">Grupo <span class="secundario">(p. ej. ASIR)</span></p>
+      {{ menu("grupo", opciones.grupo, a.grupo_id | string if a.grupo_id else "", "Grupo") }}
+      <input class="si-nuevo" name="nuevo_grupo" maxlength="60" placeholder="Nombre del grupo nuevo" aria-label="Nombre del grupo nuevo">
+
+      <p class="campo">Idioma por defecto</p>
+      {{ menu("idioma", idiomas.items() | list, a.idioma, "Idioma por defecto") }}
+      <p class="ayuda">El de cada clase nueva. Al subir un audio se puede cambiar solo para ese audio.</p>
+
+      <label class="campo" for="vocabulario">Vocabulario</label>
+      <textarea id="vocabulario" name="vocabulario" rows="2" maxlength="{{ MAX_VOCABULARIO }}" placeholder="Oleg, DHCP, Netplan, Active Directory">{{ a.vocabulario }}</textarea>
+      <p class="ayuda">Nombres y términos que se oyen en clase, separados por comas. Ayudan a que la transcripción los escriba bien.</p>
+    </section>
+
+    <section class="bloque pila">
+      <h2>Obsidian</h2>
+      {% if selector is none %}
+      <p class="aviso mal">No se encuentra el vault. Pon su ruta en <code>VAULT_DIR</code> del archivo <code>.env</code> y reinicia el servidor.</p>
+      {% else %}
+      <p class="campo">Carpeta donde se guardan sus clases</p>
+      {{ menu("carpeta", opciones.carpeta, a.carpeta_vault, "Carpeta del vault") }}
+      <div class="si-nueva pila">
+        <p class="campo">Crear dentro de</p>
+        {{ menu("padre", opciones.padre, opciones.padre_defecto, "Crear dentro de") }}
+        <label class="campo" for="nueva_carpeta">Nombre de la carpeta</label>
+        <input id="nueva_carpeta" name="nueva_carpeta" maxlength="80" value="{{ a.nombre }}">
+      </div>
+      <p class="ayuda">Cada clase terminada se guarda allí como nota nueva. Si la editas en Obsidian, Bamboo ya no la cambia.</p>
+
+      <p class="campo">Enlazar con</p>
+      {{ notas(selector, "Networking") }}
+      <p class="ayuda">Cada clase enlaza a estas notas, a la nota índice de su grupo{% if a.grupo %} ({{ a.grupo }}){% endif %} y a la clase anterior.</p>
+      {% endif %}
+    </section>
+  </div>
+  <button class="boton">Guardar cambios</button>
+</form>
+
+<form method="post" action="/asignatura/{{ a.id }}/borrar" class="borrar" data-confirmar="Se borrará «{{ a.nombre }}»{% if total %} y sus {{ total }} {{ 'clase' if total == 1 else 'clases' }} (audio, transcripción y nota de Bamboo){% endif %}. No se puede deshacer. Las notas que ya estén en Obsidian se quedan. ¿Borrar?">
+  <button class="secundaria peligro"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Borrar asignatura</button>
+  <p class="ayuda">{% if total %}Se borran también sus {{ total }} {{ "clase" if total == 1 else "clases" }}.{% else %}No tiene clases.{% endif %} Las notas de Obsidian se quedan.</p>
+</form>
+{% endblock %}

@@ -679,8 +679,10 @@ implementar, comprobar el "hecho cuando", enseñar el resultado y **un commit po
   oír la muestra de un hablante, unir dos hablantes, cambiar el de un segmento y saltar en el audio con clic.
 
 ### Fase 4 — Pulido
-- [ ] Reintentar, regenerar resumen, borrar (con `confirm()` y 409 si está procesándose), descargar `.md`,
+- [x] Reintentar, regenerar resumen, borrar (con `confirm()` y 409 si está procesándose), descargar `.md`,
       `asignatura.html`, editar título.
+- [x] Añadido por Oleg (2026-12-04): grupos de asignaturas, color de asignatura (solo verdes), tema Auto/Claro/Oscuro
+      y copia de las notas en su vault de Obsidian (`vault.py`, D40-D47).
 - **Hecho cuando**: todo el flujo funciona sin tocar la terminal.
 
 ### Fase 5 — Escritorio + acceso remoto
@@ -902,3 +904,67 @@ donde difieran del SPEC, mandan estas (no hace falta volver a preguntar).
 - Fuera de la fase (van en la Fase 4): reintentar, regenerar, borrar, ajustes de asignatura, editar título y
   descargar el `.md`.
 - Posible mejora, sin hacer: partir una frase donde cambia la voz (ver las notas de la Fase 2).
+
+### Fase 4: decisiones (2026-12-04, pedidas o aprobadas por Oleg)
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D40 | 2026-12-04 | Grupos de asignaturas (tabla `grupos`, un solo nivel). Filtro `/panel?grupo=`, barra lateral y `<optgroup>` al subir | pedido por Oleg ("una UO llamada ASIR") |
+| D41 | 2026-12-04 | Las asignaturas solo eligen entre 6 verdes (`bambu`, `musgo`, `pino`, `salvia`, `jade`, `oliva`); las voces conservan sus 9 colores. La migración 004 pasa las existentes a verde | pedido por Oleg: a juego con la web. Contraste ≥ 4,1:1 en claro y ≥ 6:1 en oscuro sobre los tres fondos |
+| D42 | 2026-12-04 | Tema Auto/Claro/Oscuro en la barra lateral (solo en el PC), guardado en una cookie por navegador; el servidor pone `data-tema` en `<html>`. La paleta oscura va dos veces en el CSS | la web ya seguía al sistema; Oleg quería poder fijarlo. Sin JavaScript ni parpadeo |
+| D43 | 2026-12-04 | Copia de cada clase en el vault (`VAULT_DIR`), en la carpeta elegida en los ajustes de su asignatura. Sin carpeta, no se exporta | pedido por Oleg |
+| D44 | 2026-12-04 | Una nota del vault solo se reescribe si sigue como la dejó Bamboo (huella sha256); si Oleg la edita, mueve o borra, no se toca y la web lo avisa. Nunca se renombra ni se mueve, ni se borra al borrar la grabación | normas del vault y enlaces estables (Obsidian solo arregla enlaces de renombrados hechos en él) |
+| D45 | 2026-12-04 | Enlaces: notas del grupo + de la asignatura (validadas al guardar los ajustes) + la clase anterior. Solo a notas que existen al escribir; `[[ruta\|nombre]]` si el nombre se repite. Los `[[` del resumen o la transcripción se escapan | "MUCHO OJO con que se enlace todo correctamente" |
+| D46 | 2026-12-04 | Las carpetas solo se crean desde los ajustes (nunca al exportar). Prohibidas `00-Core`, `06-Journal` y las ocultas | normas del vault: nada de subcarpetas automáticas |
+| D47 | 2026-12-04 | Plantilla `bamboo/plantilla_clase.md`; si existe `00-Core/Templates/Clase Template.md` en el vault, manda esa | que las notas sigan las plantillas de Oleg y pueda cambiarlas desde Obsidian |
+
+### Fase 4: cambios pedidos por Oleg tras probarla (2026-12-04)
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D48 | 2026-12-04 | 10 verdes (se añaden `lima`, `menta`, `eucalipto`, `esmeralda`; sustituye a los 6 de D41). Una asignatura nueva coge el menos usado. El color se elige en un menú de puntitos sin nombres, como el de las voces | más colores y sin repetir; con más verdes, algunos ya no se distinguen (ΔE mínima 11) |
+| D49 | 2026-12-04 | Ajustes en dos tarjetas (Asignatura y Obsidian) y menús propios con radios y casillas en lugar de `<select>` (`_controles.html`, `ajustes.js`) | los desplegables del sistema no seguían el estilo de la web |
+| D50 | 2026-12-04 | Las clases solo se guardan en `04-Knowledge`, hasta 3 niveles, sin `AI conversations` (cambia D46). El menú muestra "ASIR › Redes" | no tenía sentido ofrecer Inbox, Archive, Attachments... |
+| D51 | 2026-12-04 | "Enlazar con" es un selector con buscador de las notas del vault (las índice primero: mismo nombre que su carpeta, `type: index` o etiqueta `indice`). Sin `00-Core`, diario ni chats | antes había que escribirlas a mano y no se veía qué existía |
+| D52 | 2026-12-04 | `_leer_form` conserva los campos vacíos y junta por líneas los repetidos | sin esto, "No guardar en Obsidian" y quitar todos los enlaces no se guardaban |
+
+| D53 | 2026-12-04 | Tema solo claro u oscuro, con sol y luna (sin "Auto"). Sin elegir, se sigue al sistema y se marca el icono que toca | pedido por Oleg |
+| D54 | 2026-12-04 | Navegación: Asignaturas, Clases, Buscar y Subir audio (en el móvil, icono con texto pequeño). Las asignaturas salen de la barra lateral a `/asignaturas` (tarjetas por grupo con engranaje); en la vista de una asignatura o grupo, un engranaje lleva a sus ajustes | pedido por Oleg |
+| D55 | 2026-12-04 | Los filtros pasan del panel a `/buscar`, que además busca texto en título, resumen y transcripción (`LIKE`, con `%` y `_` escapados). Calendario propio (`menus.js`) en Buscar y en Subir; sin JavaScript queda el nativo | pedido por Oleg: mismo estilo que el resto |
+
+| D56 | 2026-12-04 | Crear asignatura sin subir audio y borrarla desde Asignaturas. Borrar una asignatura borra sus clases (audio, transcripción y nota de `data/`), con confirmación y 409 si alguna se procesa; las notas del vault se quedan | pedido por Oleg |
+| D57 | 2026-12-04 | El tema cambia sin recargar (`menus.js` pone `data-tema` y guarda la cookie con `fetch`), con una transición de 0,4 s en los colores; sin JavaScript sigue funcionando con recarga | pedido por Oleg: que no sea brusco |
+| D58 | 2026-12-04 | Pie de la barra lateral: sol/luna, y los iconos de Ajustes generales (`/ajustes`, vacía de momento) y Salir. Se quita "Procesamiento local" | pedido por Oleg |
+
+| D59 | 2026-12-04 | Borrar asignatura pasa a sus ajustes (sale de las tarjetas de Asignaturas) | pedido por Oleg |
+| D60 | 2026-12-04 | Página `/inicio` (a donde llevan `/` y el login): saludo, decoración de bambú con hojas que se mecen, cifras, últimas clases y asignaturas | pedido por Oleg: la web se veía vacía |
+| D61 | 2026-12-04 | Animación de entrada en Inicio, una vez por sesión del navegador: crecen las tres cañas del logo y se escribe "Bamboo Notes"; un clic la salta y se respeta "reducir movimiento" | pedido por Oleg |
+| D62 | 2026-12-04 | Barra lateral del PC plegada por defecto (solo iconos) con botón para desplegarla; se recuerda en el navegador (`localStorage`) | pedido por Oleg |
+| D63 | 2026-12-04 | Subir audio en el PC: archivo a la izquierda y datos de la clase en una tarjeta a la derecha (dos columnas de campos); últimas subidas debajo | en el PC parecía la versión del móvil |
+
+| D64 | 2026-12-04 | Inicio: título "Bamboo Notes", firma discreta "by leg4sov" con enlace a su GitHub; hojas quietas. La animación de entrada sale al abrir la web (sin `referrer` de la propia web, tras el login o al recargar), ya no una vez por sesión | pedido por Oleg |
+| D65 | 2026-12-04 | Con la barra plegada no se ve el sol/luna; el botón de plegar es una flecha simple. Subir audio usa los menús propios (también con títulos de grupo) | pedido por Oleg |
+| D66 | 2026-12-04 | `menus.js` va dentro de una función (sus nombres chocaban con los de `subir.js` y lo rompían) y el CSS/JS se piden con `?v=<versión>` | evitar que el navegador use archivos viejos de la caché tras actualizar |
+
+| D67 | 2026-12-04 | Barra plegada: abajo solo Salir, sin línea; el botón de plegar es un asa redonda sobre el borde de la barra, a la altura del logo | pedido por Oleg |
+| D68 | 2026-12-04 | Calendario de actividad en Inicio, como el de GitHub: 12 meses en columnas de semanas, 5 niveles de verde según las clases de cada día (por la fecha de la clase), flechas que mueven 1 mes (`/inicio?mes=AAAA-MM`). Se calcula en el servidor, sin JavaScript | pedido por Oleg |
+| D69 | 2026-12-04 | Ilustraciones estáticas (SVG con los colores de la web) en los huecos de Buscar (cuaderno, lupa y hoja) y Asignaturas (estantería con libros y un brote de bambú) | pedido por Oleg: zonas vacías |
+
+| D70 | 2026-12-04 | Actividad: vista Mes por defecto (calendario normal con el número de cada día) y vista Año (como GitHub); flechas de mes en mes o de año en año. No se puede ir antes del mes de la primera clase ni pasar del actual (sustituye a la ventana de 12 meses de D68) | pedido por Oleg: el programa empezó en diciembre de 2026 |
+| D71 | 2026-12-04 | Las ilustraciones de D69 se cambian por bambú generado (`web.bambu`, `_bambu.html`): en Buscar a los dos lados (fijo, solo en pantallas anchas) y un bosque abajo que baja con los resultados; en Asignaturas, abajo a la derecha | pedido por Oleg |
+
+| D72 | 2026-12-04 | Actividad solo con la vista Año (como GitHub), flechas de año en año, sin pasar del año de la primera clase ni del actual (`/inicio?ano=AAAA`); se quita la vista Mes (sustituye a D70). Se quita también el bambú de Buscar y Asignaturas (D71) | pedido por Oleg |
+
+### Fase 4: verificado (2026-12-04)
+
+- `test_logica.py` (incluye `test_vault` sobre un vault de usar y tirar) y `test_web.py` pasan. Las pruebas nunca
+  apuntan al vault real (`VAULT_DIR = None` en `datos_temporales`).
+- Migración 004 sobre una copia de `data/app.db`: 5 grabaciones conservadas, colores pasados a verde,
+  `foreign_key_check` vacío e `integrity_check` ok. `data/` sin cambios (MD5 igual).
+- Navegador integrado, sobre una copia de `data/` y un vault falso: grupo nuevo y carpeta nueva desde los ajustes,
+  "Guardar en el vault" crea la nota con `[[ASIR]]` y `[[Networking]]`, tema claro y oscuro forzados, 375 px sin
+  desbordamiento.
+- Errores encontrados y corregidos: la barra lateral fallaba con varias asignaturas sin grupo (no lo cubría el test,
+  ya sí); la clase CSS `pendiente` chocaba con la de la Fase 3.
+- **No** probado: GNOME Web y el iPhone, y el vault real (pendiente del OK de Oleg).
+

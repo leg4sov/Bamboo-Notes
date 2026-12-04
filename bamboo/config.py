@@ -15,7 +15,10 @@ MAX_SUBIDA_BYTES = 500 * 1024 * 1024
 EXTENSIONES_AUDIO = {"m4a", "mp3", "wav", "ogg", "opus", "aac", "flac", "webm", "mp4"}
 # Idiomas de clase admitidos (código ISO). Añadir uno = una entrada aquí. El resumen va siempre en español.
 IDIOMAS = {"es": "Español", "ca": "Catalán", "en": "Inglés"}
-PALETA = ["pizarra", "ocre", "terracota", "ciruela", "turquesa", "gris"]
+PALETA = ["pizarra", "ocre", "terracota", "ciruela", "turquesa", "gris"]  # voces
+# Asignaturas: solo verdes, a juego con la web. Cada uno es una variable de style.css (claro y oscuro).
+VERDES = {"bambu": "Bambú", "musgo": "Musgo", "pino": "Pino", "salvia": "Salvia", "jade": "Jade", "oliva": "Oliva",
+          "lima": "Lima", "menta": "Menta", "eucalipto": "Eucalipto", "esmeralda": "Esmeralda"}
 
 
 class ErrorBamboo(Exception):
@@ -51,3 +54,5 @@ OLLAMA_NUM_CTX = int(valor("OLLAMA_NUM_CTX", "16384"))
 WHISPER_MODEL = valor("WHISPER_MODEL", "large-v3-turbo")
 WHISPER_COMPUTE = valor("WHISPER_COMPUTE", "int8_float16")
 WHISPER_BATCH = int(valor("WHISPER_BATCH", "8"))
+# Vault de Obsidian donde se copian las notas de las asignaturas que tengan carpeta. Vacío = sin exportar.
+VAULT_DIR = Path(valor("VAULT_DIR")).expanduser() if valor("VAULT_DIR") else None

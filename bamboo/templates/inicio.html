@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block titulo %}Inicio{% endblock %}
+{% block contenido %}
+{# Animación de entrada: las tres cañas del logo crecen y se escribe el nombre (menus.js; al abrir la web). #}
+<div class="intro" id="intro" aria-hidden="true">
+  <div class="intro-contenido">
+    <svg class="intro-logo" viewBox="346 346 561 561">
+      <g class="cana c1" fill="#98BA7B"><rect x="450" y="588" width="85" height="134" rx="16"/><rect x="450" y="740" width="85" height="154" rx="16"/></g>
+      <g class="cana c2" fill="#8DAF70"><rect x="582" y="359" width="90" height="158" rx="16"/><rect x="582" y="535" width="90" height="159" rx="16"/><rect x="582" y="712" width="90" height="182" rx="16"/></g>
+      <g class="cana c3" fill="#A9C88A"><rect x="719" y="478" width="84" height="200" rx="16"/><rect x="719" y="696" width="84" height="198" rx="16"/></g>
+    </svg>
+    <p class="intro-texto"><span id="intro-texto"></span><span class="cursor"></span></p>
+  </div>
+</div>
+
+<section class="portada">
+  <div class="texto-portada">
+    <h1>Bamboo Notes</h1>
+    <p class="firma">by <a href="https://github.com/leg4sov" target="_blank" rel="noopener noreferrer">leg4sov</a></p>
+    <p class="entradilla">Sube la grabación y Bamboo Notes la transcribe, separa las voces y la resume. Todo en tu ordenador.</p>
+    <div class="acciones">
+      <a class="boton" href="/subir"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>Subir audio</a>
+      <a class="secundaria" href="/buscar"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>Buscar</a>
+    </div>
+  </div>
+  {# Decoración: un pequeño bosque de bambú con los colores de la web. #}
+  <svg class="bosque" viewBox="0 0 300 250" aria-hidden="true">
+    <g class="tallo t1"><rect x="62" y="104" width="22" height="44" rx="7"/><rect x="62" y="152" width="22" height="46" rx="7"/><rect x="62" y="202" width="22" height="48" rx="7"/></g>
+    <g class="tallo t2"><rect x="122" y="18" width="28" height="54" rx="8"/><rect x="122" y="76" width="28" height="56" rx="8"/><rect x="122" y="136" width="28" height="54" rx="8"/><rect x="122" y="194" width="28" height="56" rx="8"/></g>
+    <g class="tallo t3"><rect x="186" y="64" width="24" height="58" rx="7"/><rect x="186" y="126" width="24" height="60" rx="7"/><rect x="186" y="190" width="24" height="60" rx="7"/></g>
+    <g class="tallo t4"><rect x="240" y="150" width="18" height="46" rx="6"/><rect x="240" y="200" width="18" height="50" rx="6"/></g>
+    <g class="hojas">
+      <path class="hoja h1" d="M84 150c16-10 40-14 62-8-20 10-42 14-62 8z"/>
+      <path class="hoja h2" d="M62 152c-14-14-34-22-56-20 16 14 36 22 56 20z"/>
+      <path class="hoja h3" d="M150 74c18-12 44-16 66-10-22 12-46 16-66 10z"/>
+      <path class="hoja h4" d="M122 134c-16-14-40-20-62-16 18 14 42 20 62 16z"/>
+      <path class="hoja h5" d="M210 124c14-14 36-22 58-20-16 14-38 22-58 20z"/>
+      <path class="hoja h6" d="M186 188c-14-12-34-18-54-14 16 12 36 18 54 14z"/>
+      <path class="hoja h7" d="M258 198c10-12 26-18 40-16-10 12-26 18-40 16z"/>
+    </g>
+  </svg>
+</section>
+
+<ul class="cifras">
+  {% for clase, valor, texto, ruta in cifras %}
+  <li><a class="cifra {{ clase }}" href="{{ ruta }}"><strong>{{ valor }}</strong><span>{{ texto }}</span></a></li>
+  {% endfor %}
+</ul>
+
+{# Actividad del año, como en GitHub: un cuadrado por día, más verde cuantas más clases. Flechas de año en año. #}
+{% set a = actividad %}
+{% macro flecha(destino, texto, d) %}{% if destino %}<a class="engranaje" href="/inicio?ano={{ destino }}#actividad" aria-label="{{ texto }}" title="{{ texto }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{ d }}"/></svg></a>{% else %}<span class="engranaje apagado" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="{{ d }}"/></svg></span>{% endif %}{% endmacro %}
+<section class="actividad" id="actividad">
+  <div class="titulo-seccion">
+    <h2>Actividad</h2>
+    <div class="navegar-meses">
+      {{ flecha(a.anterior, "Año anterior", "m14 7-5 5 5 5") }}
+      <span class="periodo">{{ a.ano }}</span>
+      {{ flecha(a.siguiente, "Año siguiente", "m10 7 5 5-5 5") }}
+    </div>
+  </div>
+  <div class="calor-caja" data-al-final>
+    <div class="calor" role="img" aria-label="{{ a.total }} {{ 'clase' if a.total == 1 else 'clases' }} en {{ a.ano }}">
+      <div class="calor-semana calor-dias" aria-hidden="true"><span></span><span>L</span><span></span><span>X</span><span></span><span>V</span><span></span></div>
+      {% for semana in a.semanas %}
+      <div class="calor-semana" aria-hidden="true">
+        <span class="calor-mes">{{ a.etiquetas[loop.index0] }}</span>
+        {% for d in semana %}<span class="dia n{{ d.nivel }}{% if not d.del_ano %} fuera{% elif not d.dentro %} vacio{% endif %}"{% if d.dentro %} title="{{ d.n if d.n else 'Sin' }} {{ 'clase' if d.n == 1 else 'clases' }} · {{ d.fecha | fecha }}"{% endif %}></span>{% endfor %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  <div class="calor-pie">
+    <span>{{ a.total }} {{ "clase" if a.total == 1 else "clases" }} en {{ a.ano }}</span>
+    <span class="leyenda">Menos <i class="dia n0"></i><i class="dia n1"></i><i class="dia n2"></i><i class="dia n3"></i><i class="dia n4"></i> Más</span>
+  </div>
+</section>
+
+<div class="inicio-columnas">
+  <section>
+    <div class="titulo-seccion"><h2>Últimas clases</h2>{% if ultimas %}<a href="/panel">Ver todas</a>{% endif %}</div>
+    {% if ultimas %}
+    <ul class="lista">
+      {% for g in ultimas %}
+      <li>
+        <a class="tarjeta" href="/grabacion/{{ g.id }}">
+          <span class="icono"></span>
+          <span class="datos">
+            <strong>{{ g.titulo or "Clase sin título todavía" }}</strong>
+            <span class="meta"><span class="punto c-{{ g.color }}"></span> {{ g.asignatura }} • {{ g.fecha | fecha }}</span>
+            <span class="fila">
+              <span class="chip{% if g.estado == 'error' %} mal{% endif %}">{{ ESTADOS[g.estado] }}</span>
+              {% if g.duracion_s %}<span class="duracion">{{ g.duracion_s | duracion }}</span>{% endif %}
+            </span>
+          </span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="secundario">Todavía no hay clases. <a href="/subir">Sube la primera</a>.</p>
+    {% endif %}
+  </section>
+
+  <section>
+    <div class="titulo-seccion"><h2>Asignaturas</h2><a href="/asignaturas">Ver todas</a></div>
+    {% if asignaturas %}
+    <ul class="chips-asignaturas">
+      {% for a in asignaturas %}<li><a class="c-{{ a.color }}" href="/panel?asignatura={{ a.id }}"><span class="punto"></span>{{ a.nombre }}<small>{{ a.total }}</small></a></li>{% endfor %}
+    </ul>
+    {% else %}
+    <p class="secundario">Aún no hay asignaturas. <a href="/asignaturas">Crea la primera</a>.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

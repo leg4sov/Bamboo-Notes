@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_controles.html" import notas %}
+{% block titulo %}Grupo {{ gr.nombre }}{% endblock %}
+
+{% block contenido %}
+<div class="encabezado">
+  <a class="volver" href="/panel?grupo={{ gr.id }}">← Clases de {{ gr.nombre }}</a>
+  <h1>Ajustes del grupo</h1>
+</div>
+{% if error %}<p class="aviso mal" role="alert">{{ error }}</p>{% elif guardado %}<p class="aviso" role="status">Guardado.</p>{% endif %}
+
+<form class="ajustes" method="post" action="/grupo/{{ gr.id }}">
+  <div class="bloques">
+    <section class="bloque pila">
+      <h2>Grupo</h2>
+      <label class="campo" for="nombre">Nombre</label>
+      <input id="nombre" name="nombre" value="{{ gr.nombre }}" maxlength="60" required>
+
+      <p class="campo">Asignaturas</p>
+      {% if suyas %}
+      <ul class="lista-simple">{% for a in suyas %}<li><span class="punto c-{{ a.color }}"></span> <a href="/asignatura/{{ a.id }}">{{ a.nombre }}</a></li>{% endfor %}</ul>
+      {% else %}<p class="secundario">Ninguna. Se añaden desde los ajustes de cada asignatura.</p>{% endif %}
+    </section>
+
+    <section class="bloque pila">
+      <h2>Obsidian</h2>
+      {% if selector is none %}
+      <p class="aviso mal">No se encuentra el vault. Pon su ruta en <code>VAULT_DIR</code> del archivo <code>.env</code> y reinicia el servidor.</p>
+      {% else %}
+      <p class="campo">Nota índice</p>
+      {{ notas(selector, gr.nombre) }}
+      <p class="ayuda">Todas las clases del grupo enlazan a estas notas (normalmente una, como «{{ gr.nombre }}»).</p>
+      {% endif %}
+    </section>
+  </div>
+  <button class="boton">Guardar cambios</button>
+</form>
+
+<form method="post" action="/grupo/{{ gr.id }}/borrar" class="borrar">
+  <button class="secundaria peligro">Quitar el grupo</button>
+  <p class="ayuda">Sus asignaturas y clases se quedan, sin grupo.</p>
+</form>
+{% endblock %}

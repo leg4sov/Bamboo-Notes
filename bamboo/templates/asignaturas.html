@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block titulo %}Asignaturas{% endblock %}
+{% block contenido %}
+<div class="encabezado con-accion">
+  <div>
+    <h1>Asignaturas</h1>
+    <p class="entradilla">Pulsa una para ver sus clases, o el engranaje para sus ajustes.</p>
+  </div>
+  <details class="desplegable nueva-asignatura">
+    <summary class="boton"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Nueva asignatura</summary>
+    <form class="caja en-linea" method="post" action="/asignaturas">
+      <input name="nombre" maxlength="80" required placeholder="Nombre (p. ej. Redes)" aria-label="Nombre de la asignatura nueva">
+      <button class="secundaria principal">Crear</button>
+    </form>
+  </details>
+</div>
+
+{% macro tarjetas(lista) %}
+<ul class="rejilla">
+  {% for a in lista %}
+  <li class="tarjeta asignatura c-{{ a.color }}">
+    <a class="abrir" href="/panel?asignatura={{ a.id }}">
+      <span class="punto"></span>
+      <span><strong>{{ a.nombre }}</strong><span class="secundario">{{ a.total }} {{ "clase" if a.total == 1 else "clases" }}</span></span>
+    </a>
+    <a class="engranaje" href="/asignatura/{{ a.id }}" aria-label="Ajustes de {{ a.nombre }}" title="Ajustes">{% include "_icono_engranaje.svg" %}</a>
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% for gr in grupos %}
+<section class="grupo-asignaturas">
+  <div class="titulo-con-icono">
+    <h2><a href="/panel?grupo={{ gr.id }}">{{ gr.nombre }}</a></h2>
+    <a class="engranaje" href="/grupo/{{ gr.id }}" aria-label="Ajustes del grupo {{ gr.nombre }}" title="Ajustes del grupo">{% include "_icono_engranaje.svg" %}</a>
+  </div>
+  {% set suyas = asignaturas | selectattr("grupo_id", "equalto", gr.id) | list %}
+  {% if suyas %}{{ tarjetas(suyas) }}{% else %}<p class="secundario">Sin asignaturas. Se añaden desde los ajustes de cada una.</p>{% endif %}
+</section>
+{% endfor %}
+
+{% set sueltas = asignaturas | selectattr("grupo_id", "none") | list %}
+{% if sueltas %}
+<section class="grupo-asignaturas">
+  {% if grupos %}<h2>Sin grupo</h2>{% endif %}
+  {{ tarjetas(sueltas) }}
+</section>
+{% endif %}
+{% if not asignaturas %}<p class="secundario">Aún no hay asignaturas. Crea una o sube el primer audio.</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,300 @@
+"""Copia de cada clase en el vault de Obsidian (VAULT_DIR), en la carpeta elegida en los ajustes de su asignatura.
+
+Reglas, por las normas del vault de Oleg:
+- Solo se crean notas nuevas. Una nota ya exportada se reescribe únicamente si sigue tal como la dejó Bamboo
+  (misma huella sha256); si Oleg la editó, la movió o la borró, no se toca.
+- Nunca se renombra ni se mueve una nota ya exportada: Obsidian solo arregla los enlaces si el cambio se hace en él.
+- Los [[enlaces]] solo apuntan a notas que existen en el momento de escribir, y sin ambigüedad.
+- Las carpetas solo se crean desde los ajustes de la asignatura (nunca al exportar).
+"""
+
+import hashlib
+import json
+import re
+from datetime import date
+from pathlib import Path
+
+from bamboo import config, db, notes
+from bamboo.speakers import agrupar_turnos, mmss
+
+# Las clases solo se guardan en el conocimiento del vault, hasta 3 niveles (04-Knowledge/ASIR/Redes).
+CARPETA_CLASES = "04-Knowledge"
+MAX_NIVELES = 3
+NO_CLASES = {"AI conversations"}  # chats guardados por el hook, no apuntes
+# Notas que no se ofrecen para enlazar: sistema, diario personal y esos chats.
+NO_ENLAZAR = {"00-Core", "06-Journal", *NO_CLASES}
+PLANTILLA_VAULT = "00-Core/Templates/Clase Template.md"  # si Oleg la crea, manda sobre la de Bamboo
+PLANTILLA_BAMBOO = Path(__file__).resolve().parent / "plantilla_clase.md"
+ROMPE_ENLACES = re.compile(r"[#^\[\]|]")  # en el nombre de una nota, estos caracteres rompen [[...]]
+
+
+def activo() -> bool:
+    return config.VAULT_DIR is not None and config.VAULT_DIR.is_dir()
+
+
+def _raiz() -> Path:
+    if not activo():
+        raise config.ErrorBamboo("No hay vault configurado (VAULT_DIR en .env).")
+    return config.VAULT_DIR.resolve()
+
+
+def _permitida(rel: Path) -> bool:
+    partes = rel.parts
+    return (1 <= len(partes) <= MAX_NIVELES and partes[0] == CARPETA_CLASES and not NO_CLASES & set(partes)
+            and not any(p.startswith(".") for p in partes))
+
+
+def _permitidas() -> list[str]:
+    raiz = _raiz()
+    return sorted((str(p.relative_to(raiz)) for p in raiz.joinpath(CARPETA_CLASES).rglob("*")
+                   if p.is_dir() and _permitida(p.relative_to(raiz))), key=str.lower)
+
+
+def carpetas() -> list[str]:
+    """Donde se puede guardar una asignatura (p. ej. 04-Knowledge/ASIR/Redes), para el menú de ajustes."""
+    return [c for c in _permitidas() if c.count("/") >= 1]
+
+
+def padres() -> list[str]:
+    """Donde se puede crear una carpeta nueva sin pasar de MAX_NIVELES."""
+    return [CARPETA_CLASES] + [c for c in _permitidas() if c.count("/") < MAX_NIVELES - 1]
+
+
+def etiqueta_carpeta(rel: str) -> str:
+    """'04-Knowledge/ASIR/Redes' → 'ASIR › Redes' (para leerlo en el menú)."""
+    return " › ".join(Path(rel).parts[1:]) or "Knowledge"
+
+
+def carpeta(rel: str) -> Path:
+    """Ruta real de una carpeta del vault. Es una frontera de seguridad: llega del formulario."""
+    raiz = _raiz()
+    ruta = (raiz / rel).resolve()
+    if not rel or not ruta.is_relative_to(raiz) or not _permitida(ruta.relative_to(raiz)):
+        raise config.ErrorBamboo("Esa carpeta no se puede usar.")
+    if not ruta.is_dir():
+        raise config.ErrorBamboo(f"La carpeta «{rel}» ya no existe en el vault.")
+    return ruta
+
+
+def relativa(rel: str) -> str:
+    """La misma carpeta escrita de forma única (sin '..' ni barras de más), para guardarla."""
+    return str(carpeta(rel).relative_to(_raiz()))
+
+
+def crear_carpeta(padre: str, nombre: str) -> str:
+    """Crea una carpeta (un nivel) dentro de otra existente y devuelve su ruta relativa."""
+    nombre = nombre_nota(nombre)
+    nueva = carpeta(padre) / nombre
+    nueva.mkdir(exist_ok=True)
+    return str(nueva.relative_to(_raiz()))
+
+
+def nombre_nota(texto: str) -> str:
+    """nombre_seguro, sin los caracteres que rompen un [[enlace]]."""
+    return notes.nombre_seguro(ROMPE_ENLACES.sub(" ", texto))
+
+
+def _indice() -> dict[str, list[Path]]:
+    """Nombre en minúsculas → notas con ese nombre, en todo el vault (así resuelve Obsidian los [[enlaces]])."""
+    raiz, indice = _raiz(), {}
+    for ruta in raiz.rglob("*.md"):
+        if not any(p.startswith(".") for p in ruta.relative_to(raiz).parts):
+            indice.setdefault(ruta.stem.lower(), []).append(ruta)
+    return indice
+
+
+def _es_indice(ruta: Path) -> bool:
+    """Notas índice: las que se llaman como su carpeta (Networking/Networking.md), o con 'type: index' o la
+    etiqueta 'indice' en la cabecera (como ASIR.md)."""
+    if ruta.stem == ruta.parent.name:
+        return True
+    with open(ruta, encoding="utf-8", errors="replace") as f:
+        cabecera = f.read(600)
+    return re.search(r"^type:\s*index\b|^\s*-\s*(indice|índice|index)\s*$", cabecera, re.M) is not None
+
+
+def notas_enlazables() -> list[dict]:
+    """Notas que se ofrecen en "Enlazar con": las índice primero. 'valor' es lo que se guarda (nombre o ruta)."""
+    raiz, indice, notas = _raiz(), _indice(), []
+    for iguales in indice.values():
+        for ruta in iguales:
+            rel = ruta.relative_to(raiz)
+            if NO_ENLAZAR & set(rel.parts[:-1]) or ROMPE_ENLACES.search(ruta.stem):
+                continue
+            notas.append({"ruta": ruta, "nombre": ruta.stem, "carpeta": " › ".join(rel.parts[:-1]),
+                          "valor": ruta.stem if len(iguales) == 1 else str(rel.with_suffix("")),
+                          "indice": _es_indice(ruta)})
+    return sorted(notas, key=lambda n: (not n["indice"], n["nombre"].lower()))
+
+
+def marcadas(texto: str) -> tuple[set[Path], list[str]]:
+    """Las notas guardadas en un campo de enlaces y las líneas que ya no llevan a ninguna."""
+    indice, rutas, perdidas = _indice(), set(), []
+    for linea in (l for l in texto.splitlines() if l.strip()):
+        try:
+            rutas.add(resolver(linea, indice))
+        except config.ErrorBamboo:
+            perdidas.append(linea.strip())
+    return rutas, perdidas
+
+
+def resolver(texto: str, indice: dict | None = None) -> Path:
+    """'ASIR', '[[ASIR]]' o '04-Knowledge/Networking/Networking' → la nota. Error si no existe o hay varias."""
+    nombre = texto.strip().removeprefix("[[").removesuffix("]]").split("|")[0].strip().removesuffix(".md")
+    raiz = _raiz()
+    if "/" in nombre:
+        ruta = (raiz / f"{nombre}.md").resolve()
+        if ruta.is_relative_to(raiz) and ruta.is_file():
+            return ruta
+        raise config.ErrorBamboo(f"No existe la nota «{nombre}».")
+    candidatas = (indice if indice is not None else _indice()).get(nombre.lower(), [])
+    if not candidatas:
+        raise config.ErrorBamboo(f"No existe la nota «{nombre}».")
+    if len(candidatas) > 1:
+        raise config.ErrorBamboo(f"Hay {len(candidatas)} notas «{nombre}»: escribe su ruta (carpeta/nombre).")
+    return candidatas[0]
+
+
+def validar_enlaces(texto: str) -> str:
+    """Las líneas del campo 'enlaces' de los ajustes: todas deben ser notas que existen."""
+    lineas = [l.strip() for l in texto.splitlines() if l.strip()]
+    if lineas and not activo():
+        raise config.ErrorBamboo("Para enlazar notas hace falta VAULT_DIR en .env.")
+    indice = _indice() if lineas else {}
+    problemas = []
+    for linea in lineas:
+        try:
+            enlace(resolver(linea, indice), indice)
+        except config.ErrorBamboo as e:
+            problemas.append(str(e))
+    if problemas:
+        raise config.ErrorBamboo("\n".join(problemas))
+    return "\n".join(lineas)
+
+
+def enlace(ruta: Path, indice: dict) -> str:
+    """[[nombre]] si solo hay una nota con ese nombre; si no, con la ruta para que no haya duda."""
+    if ROMPE_ENLACES.search(ruta.stem):
+        raise config.ErrorBamboo(f"El nombre de la nota «{ruta.stem}» no se puede enlazar.")
+    if len(indice.get(ruta.stem.lower(), [])) == 1:
+        return f"[[{ruta.stem}]]"
+    return f"[[{ruta.relative_to(_raiz()).with_suffix('')}|{ruta.stem}]]"
+
+
+def huella(texto: str) -> str:
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+
+
+def _etiqueta(texto: str) -> str:
+    etiqueta = re.sub(r"[^\w/-]", "", "-".join(texto.lower().split()))
+    return "" if etiqueta.isdigit() else etiqueta
+
+
+def _sin_enlaces(texto: str) -> str:
+    """El modelo o Whisper podrían escribir [[algo]]: sería un enlace a una nota que no existe."""
+    return texto.replace("[[", r"\[\[")
+
+
+def _campo(texto: str) -> str:
+    """Para ir entre comillas dobles en el YAML de la cabecera."""
+    return " ".join(str(texto).replace("\\", "/").replace('"', "'").split())
+
+
+def enlaces_de(g: dict, indice: dict) -> tuple[list[str], list[str]]:
+    """Enlaces de la nota (del grupo, de la asignatura y a la clase anterior) y los que ya no se pueden resolver."""
+    lineas, fallos = [], []
+    for texto in f"{g['enlaces_grupo'] or ''}\n{g['enlaces'] or ''}".splitlines():
+        if not texto.strip():
+            continue
+        try:
+            linea = f"- {enlace(resolver(texto, indice), indice)}"
+        except config.ErrorBamboo as e:
+            fallos.append(str(e))
+            continue
+        if linea not in lineas:
+            lineas.append(linea)
+    anterior = db.clase_anterior(g)
+    if anterior and (_raiz() / anterior["vault_path"]).is_file():
+        try:
+            lineas.append(f"- Clase anterior: {enlace(_raiz() / anterior['vault_path'], indice)}")
+        except config.ErrorBamboo as e:
+            fallos.append(str(e))
+    return lineas, fallos
+
+
+def componer(g: dict, indice: dict) -> str:
+    """La nota del vault: la plantilla de clase rellenada."""
+    plantilla_vault = _raiz() / PLANTILLA_VAULT
+    plantilla = (plantilla_vault if plantilla_vault.is_file() else PLANTILLA_BAMBOO).read_text(encoding="utf-8")
+    hablantes = {h["id"]: h for h in db.hablantes(g["id"])}
+    turnos = [f"> **{hablantes[t['hablante_id']]['nombre']}** [{mmss(t['inicio_s'])}] "
+              + _sin_enlaces(" ".join(s["texto"] for s in t["segmentos"]))
+              for t in agrupar_turnos(db.segmentos(g["id"]))]
+    etiquetas = dict.fromkeys(e for e in ("clase", _etiqueta(g["grupo"] or ""), _etiqueta(g["asignatura"])) if e)
+    enlaces, _ = enlaces_de(g, indice)
+    valores = {
+        "date": (g["creada_en"] or date.today().isoformat())[:10], "title": _campo(g["titulo"] or "Sin título"), "fecha": g["fecha"],
+        "asignatura": _campo(g["asignatura"]), "grupo": _campo(g["grupo"] or ""),
+        "idioma": g["idioma"], "duracion": mmss(g["duracion_s"] or 0), "modelo": _campo(config.OLLAMA_MODEL),
+        "etiquetas": "\n".join(f"  - {e}" for e in etiquetas),
+        "resumen": _sin_enlaces(g["resumen_md"] or "").strip(),
+        "enlaces": "\n".join(enlaces) or "- (ninguna)",
+        "transcripcion": "\n>\n".join(turnos) or "> (sin transcripción)",
+    }
+    # Una sola pasada: lo que traiga un valor (p. ej. "{{title}}" dicho en clase) no se vuelve a sustituir.
+    return re.sub(r"\{\{(\w+)\}\}", lambda m: valores.get(m.group(1), m.group(0)), plantilla)
+
+
+def estado(g: dict) -> tuple[str, str]:
+    """(código, texto) para la vista de la grabación."""
+    if not g["carpeta_vault"]:
+        return "sin_carpeta", "Su asignatura no tiene carpeta del vault."
+    if not activo():
+        return "desactivado", "No se encuentra el vault (VAULT_DIR en .env)."
+    if not g["vault_path"]:
+        return "pendiente", "Aún no está en el vault."
+    ruta = _raiz() / g["vault_path"]
+    if not ruta.is_file():
+        return "falta", f"La nota ya no está en {g['vault_path']} (¿la moviste o la borraste?). Bamboo no la vuelve a crear sola."
+    if huella(ruta.read_text(encoding="utf-8")) != g["vault_hash"]:
+        return "editada", "La editaste en Obsidian: Bamboo ya no la cambia."
+    return "ok", g["vault_path"]
+
+
+def exportar(grabacion_id: int, nueva: bool = False) -> None:
+    """Escribe o actualiza la nota del vault. nueva=True crea otra aunque ya exista una (botón de la web)."""
+    g = db.grabacion(grabacion_id)
+    if not g["carpeta_vault"] or not activo() or not g["resumen_md"]:
+        return
+    indice = _indice()
+    if g["vault_path"] and not nueva:
+        codigo, _ = estado(g)
+        if codigo != "ok":
+            return  # editada, movida o borrada por Oleg: no se toca
+        destino = _raiz() / g["vault_path"]
+    else:
+        base = nombre_nota(f"{g['fecha']} - {g['titulo'] or 'Sin título'}")
+        nombre, n = base, 2
+        while nombre.lower() in indice:  # único en todo el vault: así [[nombre]] nunca es ambiguo
+            nombre, n = f"{base} ({n})", n + 1
+        destino = carpeta(g["carpeta_vault"]) / f"{nombre}.md"
+        indice[nombre.lower()] = [destino]
+    texto = componer(g, indice)
+    destino.write_text(texto, encoding="utf-8")
+    db.actualizar_grabacion(grabacion_id, vault_path=str(destino.relative_to(_raiz())), vault_hash=huella(texto))
+
+
+def sincronizar(grabacion_id: int) -> None:
+    """Como exportar(), pero un fallo del vault nunca estropea la grabación: se avisa en la web."""
+    try:
+        exportar(grabacion_id)
+    except (config.ErrorBamboo, OSError) as e:
+        print(f"[grabación {grabacion_id}] vault: {e}", flush=True)
+
+
+if __name__ == "__main__":  # vista previa: uv run python -m bamboo.vault 5   (no escribe nada)
+    import sys
+    db.init()
+    g = db.grabacion(int(sys.argv[1]))
+    print(componer(g, _indice()))
+    print(json.dumps(enlaces_de(g, _indice())[1], ensure_ascii=False))

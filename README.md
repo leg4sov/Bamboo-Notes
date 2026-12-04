@@ -42,7 +42,11 @@ repitas en otro sitio y no abras puertos del router. Cambiar `BAMBOO_SECRET` cie
 
 `http://localhost:8001` con el servidor arrancado.
 
-- **Clases:** todas las grabaciones por meses; filtro por asignatura (también en la barra lateral) y por fechas.
+- **Inicio:** cifras, calendario de actividad del año (como el de GitHub), últimas clases y asignaturas.
+- **Asignaturas:** por grupos; crear una nueva; el engranaje abre sus ajustes.
+- **Clases:** todas las grabaciones por meses. **Buscar:** texto en título, resumen y transcripción, con filtros
+  de asignatura y fechas.
+- La barra lateral del PC va plegada (solo iconos); el asa de su borde la despliega.
 - **Reproductor** fijo arriba: play/pausa, barra para moverte y velocidad (1×, 1,25×, 1,5×, 2×). El volumen es el del
   sistema.
 - **Transcripción:** cada voz de un color. Pulsa una frase para oírla desde ese segundo. Mientras suena, la frase
@@ -57,8 +61,24 @@ repitas en otro sitio y no abras puertos del router. Cambiar `BAMBOO_SECRET` cie
   a la vez (si sales sin guardar, el navegador avisa). Pulsando el puntito de color de una voz sale un menú pequeño para cambiarlo (9 colores);
   si no se elige ninguno, el profesor va en verde.
   Si una voz que no es el profesor habla mucho, sale el aviso "¿Es también el profesor?".
-- Cada cambio de voces o de texto rehace la nota `.md`. El **texto del resumen no se regenera** (llegará en la Fase 4).
+- Cada cambio de voces o de texto rehace la nota `.md`. El resumen no cambia hasta que pulses **Regenerar resumen**.
+- Botones de cada clase: **Título**, **Descargar .md**, **Regenerar resumen** (o **Reintentar** si dio error) y
+  **Borrar** (pide confirmación; la nota del vault no se borra).
+- **Ajustes de una asignatura** (engranaje en Asignaturas o junto a su nombre): nombre, grupo (p. ej. ASIR),
+  color (verdes), idioma por defecto, vocabulario para Whisper y, para Obsidian, la carpeta del vault y las notas a
+  enlazar. El grupo tiene su propia página con la nota índice (p. ej. `ASIR`).
+- **Tema:** sol o luna, abajo en la barra lateral (hasta elegir, sigue al sistema). Ajustes generales: el engranaje
+  de abajo (de momento vacío).
 - Mientras una grabación se procesa se puede ver, pero no editar.
+
+## Obsidian
+
+Pon `VAULT_DIR=~/Documents/MiVault` en `.env` y reinicia el servidor. Las clases de una asignatura con carpeta
+elegida se guardan allí como nota nueva, siguiendo `bamboo/plantilla_clase.md` (o `00-Core/Templates/Clase
+Template.md` si existe en el vault). Enlazan a las notas del grupo y de la asignatura y a la clase anterior, solo si
+existen. Si editas, mueves o borras la nota en Obsidian, Bamboo ya no la toca.
+
+Vista previa sin escribir nada: `uv run python -m bamboo.vault <id>`.
 
 ## Usar desde la terminal
 
@@ -86,7 +106,7 @@ uv run python tests/test_web.py
 
 ## Estado
 
-Fase 3 (panel y hablantes) construida y con el audio probado en GNOME Web. Siguiente: Fase 4 (pulido).
+Fase 4 (pulido, grupos, tema y Obsidian) construida. Siguiente: Fase 5 (escritorio y acceso remoto).
 Pendiente: probar con ~10 min de clase real y varias voces, y con catalán real.
 
 Requisitos: `ffmpeg`, `uv`, Ollama (`sudo systemctl enable --now ollama`) y un token de lectura de Hugging Face

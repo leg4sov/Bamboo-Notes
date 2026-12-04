@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block titulo %}{{ g.titulo or "Clase" }}{% endblock %}
-{% block scripts %}<script src="/static/grabacion.js" defer></script>{% endblock %}
+{% block scripts %}<script src="/static/grabacion.js?v={{ VERSION }}" defer></script>{% endblock %}
 {% block contenido %}
 <div class="encabezado">
   <a class="volver" href="/panel?asignatura={{ g.asignatura_id }}">← Clases de {{ g.asignatura }}</a>
@@ -9,6 +9,42 @@
     <span class="punto c-{{ g.color }}"></span> {{ g.asignatura }} • {{ g.fecha | fecha }}
     {% if g.duracion_s %}• {{ g.duracion_s | duracion }}{% endif %} • {{ idioma }}
   </p>
+  {% if not en_marcha %}
+  <div class="acciones">
+    <details class="desplegable">
+      <summary class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4"/></svg>Título</summary>
+      <form class="caja en-linea" method="post" action="/grabacion/{{ g.id }}/titulo">
+        <input name="titulo" value="{{ g.titulo or '' }}" maxlength="200" required aria-label="Título de la clase">
+        <button class="secundaria principal">Guardar</button>
+      </form>
+    </details>
+    {% if g.nota_path %}<a class="secundaria" href="/grabacion/{{ g.id }}/nota.md" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M8 11l4 4 4-4M5 19h14"/></svg>Descargar .md</a>{% endif %}
+    {% if g.estado == "listo" %}
+    <form method="post" action="/grabacion/{{ g.id }}/regenerar" data-confirmar="Se rehará el resumen con las voces y frases actuales{% if g.titulo_auto %} (y el título){% endif %}. ¿Seguir?">
+      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Regenerar resumen</button>
+    </form>
+    {% else %}
+    <form method="post" action="/grabacion/{{ g.id }}/reintentar">
+      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Reintentar</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/grabacion/{{ g.id }}/borrar" data-confirmar="Se borrarán la grabación, su audio y su nota de Bamboo. No se puede deshacer.{% if g.vault_path %} La nota del vault se queda.{% endif %} ¿Borrar?">
+      <button class="secundaria peligro"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Borrar</button>
+    </form>
+  </div>
+  {% endif %}
+  {% if vault.codigo != "sin_carpeta" and g.estado == "listo" %}
+  <div class="vault vault-{{ vault.codigo }}">
+    <p><strong>Obsidian:</strong>
+      {% if vault.codigo == "ok" %}<a href="{{ vault.abrir }}">{{ vault.texto }}</a>{% else %}{{ vault.texto }}{% endif %}</p>
+    {% for f in vault.fallos %}<p class="ayuda">Enlace omitido: {{ f }}</p>{% endfor %}
+    {% if vault.codigo in ("pendiente", "falta", "editada") %}
+    <form method="post" action="/grabacion/{{ g.id }}/vault">
+      <button class="secundaria">{{ "Guardar en el vault" if vault.codigo == "pendiente" else "Guardar como nota nueva" }}</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
 </div>
 
 {% if en_marcha %}

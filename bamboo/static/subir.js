@@ -37,11 +37,15 @@ function mostrarArchivo() {
 }
 
 // Al elegir asignatura se propone su idioma por defecto; cambiarlo afecta solo a este audio.
+// Los menús son radios con el estilo de la web (menus.js); el idioma de cada asignatura viene en data-idiomas.
+const IDIOMAS = JSON.parse($("formulario").dataset.idiomas);
+const elegido = (nombre) => $("formulario").querySelector(`input[name="${nombre}"]:checked`)?.value ?? "";
+
 function alCambiarAsignatura() {
-  const opcion = $("asignatura").selectedOptions[0];
-  const esNueva = opcion.value === "";
+  const nombre = elegido("asignatura");
+  const esNueva = nombre === "";
   $("nueva").hidden = !esNueva;
-  if (!esNueva) $("idioma").value = opcion.dataset.idioma;
+  if (!esNueva && IDIOMAS[nombre]) elegirOpcion($("menu-idioma"), IDIOMAS[nombre]);
   $("ayuda-idioma").textContent = esNueva
     ? "Quedará como idioma por defecto de la asignatura nueva."
     : "Viene el de la asignatura. Si lo cambias, vale solo para este audio.";
@@ -56,14 +60,16 @@ function avisar(texto, malo = false) {
 // La asignatura recién creada pasa al desplegable sin recargar la página.
 function recordarAsignaturaNueva() {
   const nombre = $("nueva").value.trim();
-  if ($("asignatura").value !== "" || !nombre) return;
-  let opcion = [...$("asignatura").options].find((o) => o.value === nombre);
-  if (!opcion) {
-    opcion = new Option(nombre, nombre);
-    opcion.dataset.idioma = $("idioma").value;
-    $("asignatura").add(opcion, $("asignatura").options.length - 1);
+  if (elegido("asignatura") !== "" || !nombre) return;
+  if (!(nombre in IDIOMAS)) {
+    const nuevaOpcion = $("menu-asignatura").querySelector('input[value=""]').closest("label");
+    const opcion = nuevaOpcion.cloneNode(true);
+    opcion.querySelector("input").value = nombre;
+    opcion.querySelector("span").textContent = nombre;
+    nuevaOpcion.before(opcion);
+    IDIOMAS[nombre] = elegido("idioma");
   }
-  $("asignatura").value = nombre;
+  elegirOpcion($("menu-asignatura"), nombre);
   $("nueva").value = "";
   alCambiarAsignatura();
 }
@@ -74,7 +80,7 @@ function subir(evento) {
   if (!archivo) return avisar("Elige primero una grabación.", true);
   // Solo por comodidad: el servidor vuelve a comprobarlo todo.
   if (archivo.size > Number($("formulario").dataset.maxBytes)) return avisar("El archivo pasa de 500 MB.", true);
-  if ($("asignatura").value === "" && !$("nueva").value.trim()) return avisar("Escribe el nombre de la asignatura.", true);
+  if (elegido("asignatura") === "" && !$("nueva").value.trim()) return avisar("Escribe el nombre de la asignatura.", true);
 
   const datos = new URLSearchParams(new FormData($("formulario")));
   datos.set("ext", archivo.name.split(".").pop().toLowerCase());
@@ -184,7 +190,7 @@ async function refrescar() {
 
 $("archivo").addEventListener("change", mostrarArchivo);
 $("quitar").addEventListener("click", () => { $("archivo").value = ""; mostrarArchivo(); });
-$("asignatura").addEventListener("change", alCambiarAsignatura);
+$("menu-asignatura").addEventListener("change", alCambiarAsignatura);
 $("formulario").addEventListener("submit", subir);
 
 mostrarArchivo();

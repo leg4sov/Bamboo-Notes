@@ -94,12 +94,13 @@ def test_nombre_seguro():
 @contextmanager
 def datos_temporales():
     """Base de datos y carpetas en un directorio de usar y tirar: nunca se toca data/."""
-    nombres = ("DATA_DIR", "AUDIO_DIR", "TMP_DIR", "NOTAS_DIR", "DB_PATH")
+    nombres = ("DATA_DIR", "AUDIO_DIR", "TMP_DIR", "NOTAS_DIR", "DB_PATH", "VAULT_DIR")
     antes = {n: getattr(config, n) for n in nombres}
     with tempfile.TemporaryDirectory() as carpeta:
         raiz = Path(carpeta)
         config.DATA_DIR, config.DB_PATH = raiz, raiz / "app.db"
         config.AUDIO_DIR, config.TMP_DIR, config.NOTAS_DIR = raiz / "audio", raiz / "tmp", raiz / "notas"
+        config.VAULT_DIR = None  # nunca el vault de verdad: la prueba del vault crea uno de usar y tirar
         try:
             db.init()
             yield raiz
@@ -113,6 +114,12 @@ def silencio(ruta: Path) -> Path:
         w.setparams((1, 2, 16000, 0, "NONE", ""))
         w.writeframes(b"\0\0" * 16000)
     return ruta
+
+
+def test_color_sin_repetir():
+    with datos_temporales():
+        colores = [db.asignatura(f"A{i}")["color"] for i in range(len(config.VERDES) + 1)]
+        assert colores[:-1] == list(config.VERDES) and colores[-1] == "bambu"  # se repite solo al acabarse
 
 
 def test_idioma_por_grabacion():
@@ -140,6 +147,100 @@ def test_cola_y_recuperacion():
         assert [worker.posicion(i) for i in ids] == [None, None, 2, None]  # la que está en marcha cuenta
         assert worker.recuperar() == [ids[1], ids[2]]  # lo cortado vuelve a la cola; listo y error no
         assert [worker.posicion(i) for i in ids] == [None, 1, 2, None]
+
+
+def test_vault():
+    """Exportar a un vault de usar y tirar: enlaces que existen y sin ambigüedad, y nunca pisar lo editado."""
+    import re
+    from bamboo import vault
+    with datos_temporales() as raiz:
+        v = raiz / "vault"
+        for nota in ("01-Inbox/ASIR.md", "04-Knowledge/Networking/Networking.md", "04-Knowledge/a/Dup.md",
+                     "04-Knowledge/b/Dup.md", "00-Core/Templates/Otra.md", "06-Journal/d.md", ".obsidian/x.md"):
+            (v / nota).parent.mkdir(parents=True, exist_ok=True)
+            (v / nota).write_text("x", encoding="utf-8")
+        (v / "04-Knowledge/ASIR/Redes").mkdir(parents=True)
+        config.VAULT_DIR = v
+        (v / "04-Knowledge/ASIR/Redes/muy/hondo").mkdir(parents=True)
+        (v / "04-Knowledge/AI conversations").mkdir()
+        assert vault.carpetas() == ["04-Knowledge/a", "04-Knowledge/ASIR", "04-Knowledge/ASIR/Redes",
+                                    "04-Knowledge/b", "04-Knowledge/Networking"]   # solo apuntes, hasta 3 niveles
+        assert "04-Knowledge/ASIR/Redes" not in vault.padres() and vault.padres()[0] == "04-Knowledge"
+        assert vault.etiqueta_carpeta("04-Knowledge/ASIR/Redes") == "ASIR › Redes"
+        notas = {n["nombre"]: n for n in vault.notas_enlazables()}
+        assert set(notas) == {"ASIR", "Networking", "Dup"} and notas["Networking"]["indice"]  # sin 00-Core ni diario
+        assert not notas["ASIR"]["indice"]
+        (v / "01-Inbox/ASIR.md").write_text("---\ntype: knowledge\ntags:\n  - asir\n  - indice\n---\n", encoding="utf-8")
+        assert vault.notas_enlazables()[0]["nombre"] == "ASIR"                                 # índice por etiqueta
+        assert sorted(n["valor"] for n in vault.notas_enlazables() if n["nombre"] == "Dup") == \
+            ["04-Knowledge/a/Dup", "04-Knowledge/b/Dup"]                                   # repetida: con su ruta
+        assert not [c for c in vault.carpetas() if c.startswith(("00-Core", "06-Journal", ".obsidian"))]
+        for mala in ("../..", "/etc", "00-Core", "06-Journal", ".obsidian", "", "no-existe", "01-Inbox",
+                     "04-Knowledge/AI conversations", "04-Knowledge/ASIR/Redes/muy"):
+            try:
+                vault.carpeta(mala)
+                raise AssertionError(mala)
+            except config.ErrorBamboo:
+                pass
+        assert vault.relativa("04-Knowledge/ASIR/../ASIR/Redes/") == "04-Knowledge/ASIR/Redes"
+        assert vault.crear_carpeta("04-Knowledge/ASIR", "Sist#emas [1]") == "04-Knowledge/ASIR/Sist emas 1"
+        assert vault.validar_enlaces(" ASIR \n\n[[Networking]]\n04-Knowledge/a/Dup") == \
+            "ASIR\n[[Networking]]\n04-Knowledge/a/Dup"
+        for mal in ("Nope", "Dup", "../fuera"):
+            try:
+                vault.validar_enlaces(mal)
+                raise AssertionError(mal)
+            except config.ErrorBamboo:
+                pass
+
+        def clase(titulo, fecha):
+            id_ = pipeline.crear_grabacion(silencio(raiz / "a.wav"), "Redes", fecha, titulo, None, mover=True)
+            db.guardar_transcripcion(id_, [{"etiqueta": "A", "nombre": "Profesor", "rol": "profesor", "color": "pizarra"}],
+                                     [{"hablante": "A", "inicio_s": 0, "fin_s": 5, "texto": "Hola [[Falsa]] y {{title}}"}])
+            db.actualizar_grabacion(id_, estado="listo", resumen_md="## Resumen\nVer [[Inventada]].")
+            return id_
+
+        a = db.asignatura("Redes")
+        db.editar_asignatura(a["id"], carpeta_vault="04-Knowledge/ASIR/Redes", enlaces="Networking\n04-Knowledge/a/Dup",
+                             grupo_id=db.grupo_id("ASIR"))
+        db.editar_grupo(db.grupo_id("ASIR"), "ASIR", "ASIR")
+        uno, dos = clase("DHCP #1 [intro]", "2026-12-01"), clase("DNS", "2026-12-03")
+        notes.escribir(uno)
+        notes.escribir(dos)
+        g1, g2 = db.grabacion(uno), db.grabacion(dos)
+        assert g1["vault_path"] == "04-Knowledge/ASIR/Redes/2026-12-01 - DHCP 1 intro.md"
+        texto = (v / g2["vault_path"]).read_text(encoding="utf-8")
+        enlaces = re.findall(r"(?<!\\)\[\[([^\]|]+)", texto)
+        assert enlaces == ["ASIR", "Networking", "04-Knowledge/a/Dup", "2026-12-01 - DHCP 1 intro"], enlaces
+        indice = vault._indice()
+        for e in enlaces:  # cada enlace lleva a una sola nota
+            assert e.lower() in indice and len(indice[e.lower()]) == 1 or (v / f"{e}.md").is_file(), e
+        assert "{{title}}" in texto and "subject: \"Redes\"" in texto and "  - asir\n  - redes" in texto
+        assert vault.estado(g2)[0] == "ok"
+
+        # Retocar en Bamboo reescribe la nota si sigue intacta, sin cambiarle el nombre
+        db.actualizar_grabacion(uno, titulo="Otro título")
+        notes.escribir(uno)
+        assert db.grabacion(uno)["vault_path"] == g1["vault_path"]
+        assert "# Otro título" in (v / g1["vault_path"]).read_text(encoding="utf-8")
+        assert f'created: "{g1["creada_en"][:10]}"' in (v / g1["vault_path"]).read_text(encoding="utf-8")
+        # Editada en Obsidian: ya no se toca
+        (v / g1["vault_path"]).write_text("mío", encoding="utf-8")
+        notes.escribir(uno)
+        assert (v / g1["vault_path"]).read_text(encoding="utf-8") == "mío"
+        assert vault.estado(db.grabacion(uno))[0] == "editada"
+        # Borrada o movida: no se vuelve a crear sola; el botón crea una nueva con otro nombre
+        (v / g2["vault_path"]).unlink()
+        notes.escribir(dos)
+        assert not (v / g2["vault_path"]).exists() and vault.estado(db.grabacion(dos))[0] == "falta"
+        vault.exportar(dos, nueva=True)
+        assert db.grabacion(dos)["vault_path"] == g2["vault_path"]  # el nombre quedó libre
+        vault.exportar(dos, nueva=True)
+        assert db.grabacion(dos)["vault_path"].endswith("DNS (2).md")
+        # Un vault que desaparece no rompe la grabación
+        config.VAULT_DIR = raiz / "no-existe"
+        notes.escribir(dos)
+        assert vault.estado(db.grabacion(dos))[0] == "desactivado"
 
 
 if __name__ == "__main__":

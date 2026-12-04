@@ -4,6 +4,7 @@ uv run python tests/test_web.py        no usa la GPU: la cola está desactivada
 """
 
 import http.client
+from datetime import date
 import json
 import os
 import secrets
@@ -18,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import uvicorn  # noqa: E402
 
-from bamboo import config, db, speakers, web, worker  # noqa: E402
+from bamboo import config, db, notes, pipeline, speakers, web, worker  # noqa: E402
 from test_logica import datos_temporales, silencio  # noqa: E402
 
 CLAVE = "prueba-ñ-" + secrets.token_hex(4)  # inventada para la prueba; con ñ a propósito
@@ -51,7 +52,7 @@ def probar(puerto, raiz):
     assert pedir(puerto, "POST", "/login", b"password=" + b"a" * 20_000, formulario)[0] == 413
     estado, cabeceras, _ = pedir(puerto, "POST", "/login", urlencode({"password": CLAVE}), formulario)
     galleta = cabeceras["set-cookie"]
-    assert cabeceras["location"] == "/panel"
+    assert cabeceras["location"] == "/inicio"
     assert estado == 303 and "HttpOnly" in galleta and "SameSite=lax" in galleta and CLAVE not in galleta
     sesion = {"Cookie": galleta.split(";")[0]}
 
@@ -132,14 +133,39 @@ def probar_panel(puerto, sesion):
     for i in (1, 2):
         db.actualizar_grabacion(i, estado="listo", resumen_md=resumen, titulo=f"Clase <{i}>", fecha=f"2026-1{i}-05")
 
-    assert ver("/")[1]["location"] == "/panel"
+    assert ver("/")[1]["location"] == "/inicio"
+    inicio = ver("/inicio")[2]
+    assert 'id="intro"' in inicio and 'class="bosque"' in inicio and 'href="/grabacion/1"' in inicio  # últimas clases
+    assert 'id="plegar"' in inicio and 'href="/inicio"' in inicio
+    assert 'id="actividad"' in inicio and 'class="calor"' in inicio and "calor-mes-vista" not in inicio  # solo el año
+    for raro in ("/inicio?ano=2020", "/inicio?ano=basura", "/inicio?ano=2999", "/inicio?ano=99999"):
+        assert ver(raro)[0] == 200, raro
+    f = ["2026-03-02"] * 5 + ["2026-01-15"]
+    a = web.actividad(f, 2026)
+    dias = {d["fecha"]: d for s in a["semanas"] for d in s}
+    assert dias["2026-03-02"]["nivel"] == 4 and a["total"] == 6 and all(len(s) == 7 for s in a["semanas"])
+    assert dias["2026-01-01"]["dentro"]                                         # desde el mes de la primera clase
+    assert dias["2026-12-31"]["dentro"] == (date.today() >= date(2026, 12, 31))  # los días futuros, apagados
+    assert (a["anterior"], a["etiquetas"].count("mar")) == (None, 1)           # nada antes de la primera clase
+    assert web.actividad(f, 2020)["ano"] == 2026 and web.actividad(f, 2999)["ano"] == date.today().year
+    a = web.actividad(["2025-06-10"] + f, date.today().year)
+    assert a["anterior"] == date.today().year - 1 and a["siguiente"] is None
     pagina = ver("/panel")[2]
     assert "Clase &lt;1&gt;" in pagina and "Clase <1>" not in pagina
     assert pagina.index("Diciembre 2026") < pagina.index("Noviembre 2026")  # lo más reciente primero
-    assert 'href="/grabacion/1"' not in ver("/panel?desde=2026-12-01")[2]
-    assert 'href="/grabacion/2"' not in ver("/panel?hasta=2026-11-30")[2]
-    assert "No hay clases con esos filtros" in ver("/panel?asignatura=999")[2]
-    assert ver("/panel?asignatura=%C2%B2&desde=ayer&hasta=")[0] == 200  # filtros basura: se ignoran
+    # Buscar: texto (título, resumen y transcripción) y filtros; sin nada, no lista
+    assert 'href="/grabacion/' not in ver("/buscar")[2] and "<select" not in ver("/buscar")[2]
+    assert 'class="bambu' not in ver("/buscar")[2] and 'class="bambu' not in ver("/asignaturas")[2]
+    assert 'href="/grabacion/1"' not in ver("/buscar?desde=2026-12-01")[2]
+    assert 'href="/grabacion/1"' in ver("/buscar?hasta=2026-11-30")[2]       # la 1 es de noviembre
+    assert 'href="/grabacion/2"' not in ver("/buscar?hasta=2026-11-30")[2]
+    pagina = ver("/buscar?q=entra")[2]                                   # "¿Entra?" está en la transcripción de la 1
+    assert 'href="/grabacion/1"' in pagina and 'href="/grabacion/2"' not in pagina
+    assert 'href="/grabacion/2"' in ver("/buscar?q=otra+CLASE")[2]       # sin distinguir mayúsculas
+    assert "No hay clases que coincidan" in ver("/buscar?q=%25")[2]      # % se busca literal, no como comodín
+    assert "No hay clases que coincidan" in ver("/buscar?asignatura=999")[2]
+    assert ver("/buscar?asignatura=%C2%B2&desde=ayer&hasta=&q=")[0] == 200  # filtros basura: se ignoran
+    assert 'data-calendario' in ver("/buscar")[2] and 'data-calendario' in ver("/subir")[2]
 
     pagina = ver("/grabacion/1")[2]
     for prohibido in ("<script>alert", "<img src=x", 'src="http', "<b>Eva", 'href="javascript:'):
@@ -239,6 +265,150 @@ def probar_panel(puerto, sesion):
     assert [s["hablante_id"] for s in db.segmentos(1)] == [voz["C"]] * 4
     assert "Laura" not in nota() and "**Hablante 3** [00:00]" in nota()
     assert [s["hablante_id"] for s in db.segmentos(2)] == [ajena["A"]]  # la otra clase, intacta
+
+    probar_fase4(puerto, sesion, ver, enviar)
+
+
+def probar_fase4(puerto, sesion, ver, enviar):
+    formulario = {**sesion, "Content-Type": "application/x-www-form-urlencoded"}
+    """Tema, título, descarga, regenerar/reintentar, ajustes de asignatura y grupo, y borrar."""
+    db.asignatura("Sin grupo B"), db.asignatura("Sin grupo C")  # varias sin grupo: la barra lateral las ordena
+    # Tema: cookie en este navegador; 'volver' no puede llevar a otra web
+    estado, cabeceras, _ = pedir(puerto, "POST", "/tema", urlencode({"tema": "oscuro", "volver": "/panel?x=1"}),
+                                 {**sesion, "Content-Type": "application/x-www-form-urlencoded"})
+    assert (estado, cabeceras["location"]) == (303, "/panel?x=1") and "bamboo_tema=oscuro" in cabeceras["set-cookie"]
+    con_tema = {"Cookie": sesion["Cookie"] + "; bamboo_tema=oscuro"}
+    assert '<html lang="es" data-tema="oscuro">' in pedir(puerto, "GET", "/panel", cabeceras=con_tema)[2]
+    assert '<html lang="es">' in ver("/panel")[2] and 'value="auto"' not in ver("/panel")[2]  # sin "Auto"
+    for malo in ("//otra.web", "https://otra.web", "/\\otra.web"):
+        assert enviar("/tema", tema="claro", volver=malo) == (303, "/panel")
+    assert '<html lang="es">' in pedir(puerto, "GET", "/panel", cabeceras={**sesion, "Cookie": sesion["Cookie"] + "; bamboo_tema=<x>"})[2]
+
+    # Título a mano: ya no lo cambia el resumen
+    assert enviar("/grabacion/1/titulo", titulo="  Tema  3: <redes> ") == (303, "/grabacion/1")
+    g = db.grabacion(1)
+    assert (g["titulo"], g["titulo_auto"]) == ("Tema 3: <redes>", 0) and "# Tema 3: <redes>" in \
+        (config.DATA_DIR / g["nota_path"]).read_text(encoding="utf-8")
+    assert enviar("/grabacion/1/titulo", titulo="  ")[0] == 400
+    estado, cabeceras, cuerpo = ver("/grabacion/1/nota.md")
+    assert estado == 200 and "attachment" in cabeceras["content-disposition"] and "# Tema 3" in cuerpo
+    assert ver("/grabacion/999/nota.md")[0] == 404
+
+    # Regenerar (desde listo) y reintentar (desde error); dos clics no la encolan dos veces
+    pagina = ver("/grabacion/1")[2]
+    assert "/grabacion/1/regenerar" in pagina and "/grabacion/1/reintentar" not in pagina
+    assert enviar("/grabacion/1/reintentar")[0] == 409
+    assert enviar("/grabacion/1/regenerar") == (303, "/grabacion/1") and db.grabacion(1)["estado"] == "en_cola"
+    assert enviar("/grabacion/1/regenerar")[0] == 409
+    assert enviar("/grabacion/1/borrar")[0] == 409                      # en cola: no se borra
+    db.actualizar_grabacion(1, estado="error", error="fallo")
+    assert "/grabacion/1/reintentar" in ver("/grabacion/1")[2]
+    assert enviar("/grabacion/1/reintentar")[0] == 303
+    assert (db.grabacion(1)["estado"], db.grabacion(1)["error"]) == ("en_cola", None)
+    db.actualizar_grabacion(1, estado="listo")
+
+    # Ajustes de la asignatura: color solo verde, grupo nuevo, sin vault no hay carpeta ni enlaces
+    a = db.grabacion(1)["asignatura_id"]
+    pagina = ver(f"/asignatura/{a}")[2]
+    assert pagina.count('type="radio" name="color"') == len(config.VERDES) and "No se encuentra el vault" in pagina
+    base = {"nombre": "Redes", "color": "musgo", "idioma": "ca", "vocabulario": " Oleg,  DHCP "}
+    estado, texto = enviar(f"/asignatura/{a}", **{**base, "color": "frambuesa"})
+    assert estado == 400 and "Color no válido" in texto and 'value="Redes"' in texto  # vuelve con lo escrito
+    assert enviar(f"/asignatura/{a}", **{**base, "enlaces": "ASIR"})[0] == 400        # sin vault no se enlaza
+    assert enviar(f"/asignatura/{a}", **{**base, "grupo": "nuevo"})[0] == 400
+    assert enviar(f"/asignatura/{a}", **{**base, "grupo": "999"})[0] == 400
+    assert enviar(f"/asignatura/{a}", **{**base, "grupo": "nuevo", "nuevo_grupo": " ASIR "}) == \
+        (303, f"/asignatura/{a}?guardado=1")
+    m = db.asignatura_por_id(a)
+    assert (m["nombre"], m["color"], m["idioma"], m["vocabulario"], m["grupo"]) == ("Redes", "musgo", "ca", "Oleg, DHCP", "ASIR")
+    assert "Guardado." in ver(f"/asignatura/{a}?guardado=1")[2]
+    panel = ver("/panel")[2]
+    asignaturas = ver("/asignaturas")[2]
+    assert f'href="/grupo/{m["grupo_id"]}"' in asignaturas and f'href="/asignatura/{a}"' in asignaturas
+    assert "c-musgo" in asignaturas and "Sin grupo" in asignaturas and 'class="menu-asignaturas' not in panel
+    assert 'href="/grabacion/1"' in ver(f"/panel?grupo={m['grupo_id']}")[2]
+    assert f'class="engranaje" href="/asignatura/{a}"' in ver(f"/panel?asignatura={a}")[2]
+    assert f'class="engranaje" href="/grupo/{m["grupo_id"]}"' in ver(f"/panel?grupo={m['grupo_id']}")[2]
+    subir = ver("/subir")[2]
+    assert '<p class="grupo-opciones">ASIR</p>' in subir and "<select" not in subir             # menús propios
+    assert '"Redes": "ca"' in subir                                                      # idioma de cada asignatura
+    assert ver("/asignatura/999")[0] == 404
+
+    # Crear una asignatura sin subir audio; borrar una con sus clases (no si alguna se procesa)
+    assert enviar("/asignaturas", nombre="  ")[0] == 400 and enviar("/asignaturas", nombre="Redes")[0] == 400
+    estado, destino = enviar("/asignaturas", nombre=" Sistemas  operativos ")
+    nueva = next(x for x in db.asignaturas() if x["nombre"] == "Sistemas operativos")
+    assert (estado, destino) == (303, f"/asignatura/{nueva['id']}")
+    assert 'action="/asignaturas"' in ver("/asignaturas")[2] and "/borrar" not in ver("/asignaturas")[2]
+    assert f'action="/asignatura/{nueva["id"]}/borrar"' in ver(f"/asignatura/{nueva['id']}")[2]  # en sus ajustes
+    otra = pipeline.crear_grabacion(silencio(config.DATA_DIR / "b.wav"), "Sistemas operativos", "2026-12-01", None, None, mover=True)
+    g = db.grabacion(otra)
+    assert enviar(f"/asignatura/{nueva['id']}/borrar")[0] == 409                    # en cola: no se borra
+    db.actualizar_grabacion(otra, estado="listo")
+    notes.escribir(otra)
+    nota = config.DATA_DIR / db.grabacion(otra)["nota_path"]
+    assert enviar(f"/asignatura/{nueva['id']}/borrar") == (303, "/asignaturas")
+    assert db.asignatura_por_id(nueva["id"]) is None and db.grabacion(otra) is None
+    assert not (config.AUDIO_DIR / f"{g['uuid']}.{g['ext']}").exists() and not nota.exists() and not nota.parent.exists()
+    assert enviar(f"/asignatura/{nueva['id']}/borrar")[0] == 404
+
+    # Ajustes generales (vacíos de momento) e iconos del pie
+    pagina = ver("/ajustes")[2]
+    assert "Todavía no hay ajustes" in pagina and 'href="/ajustes"' in pagina and 'aria-label="Salir"' in pagina
+    assert "Procesamiento local" not in pagina
+
+    # Grupo: renombrar, enlaces (sin vault, error) y quitar (las asignaturas se quedan)
+    gr = m["grupo_id"]
+    assert "Redes" in ver(f"/grupo/{gr}")[2]
+    assert enviar(f"/grupo/{gr}", nombre="2º ASIR") == (303, f"/grupo/{gr}?guardado=1")
+    assert enviar(f"/grupo/{gr}", nombre="X", enlaces="ASIR")[0] == 400 and db.grupo(gr)["nombre"] == "2º ASIR"
+    assert enviar(f"/grupo/{gr}/borrar") == (303, "/panel")
+    assert db.grupo(gr) is None and db.asignatura_por_id(a)["grupo_id"] is None
+
+    # Con vault (uno de usar y tirar): carpeta nueva desde los ajustes y "Guardar en el vault"
+    v = config.DATA_DIR / "vault"
+    (v / "04-Knowledge").mkdir(parents=True)
+    (v / "01-Inbox").mkdir()
+    (v / "01-Inbox/ASIR.md").write_text("x", encoding="utf-8")
+    config.VAULT_DIR = v
+    try:
+        pagina = ver(f"/asignatura/{a}")[2]
+        assert 'name="padre" value="04-Knowledge"' in pagina and "<select" not in pagina  # menús propios
+        assert 'type="checkbox" name="enlaces" value="ASIR"' in pagina                     # notas para enlazar
+        for mala in ("../..", "00-Core", ".obsidian"):
+            assert enviar(f"/asignatura/{a}", **base, carpeta=mala)[0] == 400
+        assert enviar(f"/asignatura/{a}", **base, carpeta="nueva", padre="../..", nueva_carpeta="X")[0] == 400
+        assert enviar(f"/asignatura/{a}", **base, carpeta="nueva", padre="04-Knowledge", nueva_carpeta="Redes",
+                      enlaces="[[ASIR]]")[0] == 303
+        m = db.asignatura_por_id(a)
+        assert (m["carpeta_vault"], m["enlaces"]) == ("04-Knowledge/Redes", "[[ASIR]]") and (v / "04-Knowledge/Redes").is_dir()
+        assert "Guardar en el vault" in ver("/grabacion/1")[2]
+        assert enviar("/grabacion/1/vault") == (303, "/grabacion/1")
+        g = db.grabacion(1)
+        nota = (v / g["vault_path"]).read_text(encoding="utf-8")
+        assert g["vault_path"].startswith("04-Knowledge/Redes/") and "- [[ASIR]]" in nota
+        assert "obsidian://open?vault=vault&amp;file=04-Knowledge%2FRedes%2F" in ver("/grabacion/1")[2]
+        assert 'value="ASIR" checked' in ver(f"/asignatura/{a}")[2]                      # [[ASIR]] guardado sale marcado
+        # Las casillas llegan repetidas (enlaces=...&enlaces=...); el campo oculto vacío permite quitarlas todas
+        cuerpo = urlencode([*base.items(), ("carpeta", "04-Knowledge/Redes"), ("enlaces", ""), ("enlaces", "ASIR")])
+        assert pedir(puerto, "POST", f"/asignatura/{a}", cuerpo, formulario)[0] == 303
+        assert db.asignatura_por_id(a)["enlaces"] == "ASIR"
+        assert enviar(f"/asignatura/{a}", **base, carpeta="04-Knowledge/Redes", enlaces="")[0] == 303
+        assert db.asignatura_por_id(a)["enlaces"] == ""
+        assert enviar(f"/asignatura/{a}", **base, carpeta="")[0] == 303                 # "No guardar en Obsidian"
+        assert db.asignatura_por_id(a)["carpeta_vault"] == ""
+        assert enviar(f"/asignatura/{a}", **base, carpeta="04-Knowledge/Redes")[0] == 303
+        assert enviar(f"/asignatura/{a}", **base)[0] == 303          # sin tocar el campo, se conserva
+        assert db.asignatura_por_id(a)["carpeta_vault"] == "04-Knowledge/Redes"
+    finally:
+        config.VAULT_DIR = None
+
+    # Borrar: fila, audio y nota de data/; la otra grabación sigue
+    g = db.grabacion(1)
+    audio, nota = config.AUDIO_DIR / f"{g['uuid']}.{g['ext']}", config.DATA_DIR / g["nota_path"]
+    assert enviar("/grabacion/1/borrar") == (303, f"/panel?asignatura={a}")
+    assert db.grabacion(1) is None and not audio.exists() and not nota.exists() and db.segmentos(1) == []
+    assert db.grabacion(2) is not None and enviar("/grabacion/1/borrar")[0] == 404
 
 
 if __name__ == "__main__":

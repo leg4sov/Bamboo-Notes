@@ -46,6 +46,8 @@ def escribir(grabacion_id: int) -> Path:
     if anterior and anterior != destino:
         anterior.unlink(missing_ok=True)
     db.actualizar_grabacion(grabacion_id, nota_path=str(destino.relative_to(config.DATA_DIR)))
+    from bamboo import vault  # aquí: vault importa notes
+    vault.sincronizar(grabacion_id)
     return destino
 
 

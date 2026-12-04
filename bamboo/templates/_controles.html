@@ -1,0 +1,47 @@
+{# Controles con el estilo de la web en lugar de los <select> del sistema. Por dentro son radios y casillas
+   normales: el formulario se envía igual con o sin JavaScript (ajustes.js solo cierra el menú y pone la etiqueta). #}
+
+{# opciones: pares (valor, texto); un valor None es el título de un grupo de opciones. #}
+{% macro menu(nombre, opciones, actual, etiqueta, id="") %}
+{% set elegida = opciones | selectattr(0, "equalto", actual) | first %}
+<details class="menu" data-menu{% if id %} id="{{ id }}"{% endif %}>
+  <summary aria-label="{{ etiqueta }}"><span data-etiqueta>{{ elegida[1] if elegida else opciones[0][1] }}</span></summary>
+  <div class="opciones" role="radiogroup" aria-label="{{ etiqueta }}">
+    {% for valor, texto in opciones %}
+    {% if valor is none %}<p class="grupo-opciones">{{ texto }}</p>{# título de un grupo de opciones #}
+    {% else %}<label><input class="solo-lector" type="radio" name="{{ nombre }}" value="{{ valor }}"{% if valor == actual or (not elegida and loop.first) %} checked{% endif %}><span>{{ texto }}</span></label>{% endif %}
+    {% endfor %}
+  </div>
+</details>
+{% endmacro %}
+
+{% macro colores(nombre, actual) %}
+<details class="paleta grande c-{{ actual }}" data-menu data-colores>
+  <summary aria-label="Color" title="Cambiar color"><span class="punto"></span></summary>
+  <div role="radiogroup" aria-label="Color">
+    {% for codigo, texto in VERDES.items() %}
+    <label class="c-{{ codigo }}" title="{{ texto }}"><input class="solo-lector" type="radio" name="{{ nombre }}" value="{{ codigo }}" aria-label="{{ texto }}"{% if codigo == actual %} checked{% endif %}><span></span></label>
+    {% endfor %}
+  </div>
+</details>
+{% endmacro %}
+
+{% macro notas(selector, ejemplo) %}
+<input type="hidden" name="enlaces" value="">{# así llega "enlaces" aunque no se marque ninguna #}
+<div class="elegidas" data-elegidas>
+  {% for n in selector.notas if n.marcada %}<span class="chip">{{ n.nombre }}</span>{% else %}<span class="secundario">Ninguna todavía.</span>{% endfor %}
+</div>
+{% for p in selector.perdidas %}<p class="ayuda aviso-suave">«{{ p }}» ya no está en el vault: se quitará al guardar.</p>{% endfor %}
+<details class="menu notas" data-notas>
+  <summary><span>Elegir notas del vault</span></summary>
+  <div class="opciones">
+    <input type="search" placeholder="Buscar nota (p. ej. {{ ejemplo }})" aria-label="Buscar nota" data-buscar>
+    {% for n in selector.notas %}
+    {% if loop.first and n.indice %}<p class="grupo-opciones">Notas índice</p>{% endif %}
+    {% if not n.indice and (loop.first or loop.previtem.indice) %}<p class="grupo-opciones">Otras notas</p>{% endif %}
+    <label data-nombre="{{ n.nombre | lower }} {{ n.carpeta | lower }}" data-titulo="{{ n.nombre }}"><input class="solo-lector" type="checkbox" name="enlaces" value="{{ n.valor }}"{% if n.marcada %} checked{% endif %}><span>{{ n.nombre }}<small>{{ n.carpeta }}</small></span></label>
+    {% endfor %}
+    <p class="secundario" data-sin-resultados hidden>Ninguna nota con ese nombre.</p>
+  </div>
+</details>
+{% endmacro %}

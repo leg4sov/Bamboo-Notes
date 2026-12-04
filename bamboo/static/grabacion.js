@@ -207,14 +207,6 @@ document.addEventListener("toggle", (evento) => {
   if (evento.target.matches(".corregir[open]")) evento.target.querySelector("textarea").focus();
 }, true);
 
-// Unir voces no se puede deshacer: se pide confirmación antes de enviar el formulario.
-document.addEventListener("submit", (evento) => {
-  const texto = evento.target.dataset.confirmar;
-  if (!texto) return;
-  const destino = evento.submitter?.textContent.trim() ?? ""; // el botón de la voz elegida
-  if (!confirm(texto.replace("{destino}", () => destino))) evento.preventDefault();
-});
-
 // --- Hablantes: un solo "Guardar cambios" para todas las voces ---------------------------------
 // Los campos de cada tarjeta pertenecen al formulario #voces (atributo form), aunque no estén dentro de él.
 

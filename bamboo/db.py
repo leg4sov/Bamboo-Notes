@@ -41,29 +41,105 @@ def asignatura(nombre: str, idioma: str | None = None) -> dict:
     """La asignatura con ese nombre, creándola si no existe. 'idioma' solo se usa al crearla:
     queda como su idioma por defecto y nunca cambia el de una que ya existe."""
     with conectar() as con:
-        total = con.execute("SELECT COUNT(*) FROM asignaturas").fetchone()[0]
+        # Color por defecto: el verde menos usado (en orden), para que no se repitan mientras queden libres.
+        usados = [f[0] for f in con.execute("SELECT color FROM asignaturas")]
+        color = min(config.VERDES, key=usados.count)
         con.execute("INSERT OR IGNORE INTO asignaturas (nombre, color, idioma) VALUES (?, ?, ?)",
-                    (nombre, config.PALETA[total % len(config.PALETA)], idioma or "es"))
+                    (nombre, color, idioma or "es"))
         return dict(con.execute("SELECT * FROM asignaturas WHERE nombre = ?", (nombre,)).fetchone())
 
 
 def asignaturas() -> list[dict]:
+    """Ordenadas por grupo (las sueltas al final) y luego por nombre, como se ven en la barra lateral."""
     with conectar() as con:
         return [dict(f) for f in con.execute(
-            "SELECT a.*, COUNT(g.id) AS total FROM asignaturas a LEFT JOIN grabaciones g ON g.asignatura_id = a.id "
-            "GROUP BY a.id ORDER BY a.nombre COLLATE NOCASE")]
+            "SELECT a.*, COALESCE(gr.nombre, '') AS grupo, COUNT(g.id) AS total FROM asignaturas a "
+            "LEFT JOIN grupos gr ON gr.id = a.grupo_id LEFT JOIN grabaciones g ON g.asignatura_id = a.id "
+            "GROUP BY a.id ORDER BY gr.nombre IS NULL, gr.nombre COLLATE NOCASE, a.nombre COLLATE NOCASE")]
 
 
-def listar(asignatura_id: int | None = None, desde: str = "", hasta: str = "") -> list[dict]:
-    """Las grabaciones del panel, la clase más reciente primero. Un filtro vacío no filtra."""
+def asignatura_por_id(id_: int) -> dict | None:
+    with conectar() as con:
+        fila = con.execute("SELECT a.*, gr.nombre AS grupo, gr.enlaces AS enlaces_grupo FROM asignaturas a "
+                           "LEFT JOIN grupos gr ON gr.id = a.grupo_id WHERE a.id = ?", (id_,)).fetchone()
+    return dict(fila) if fila else None
+
+
+def editar_asignatura(id_: int, **campos) -> None:
+    """Campos escritos en el código (web.py), nunca nombres que lleguen del usuario."""
+    asignaciones = ", ".join(f"{c} = ?" for c in campos)
+    try:
+        with conectar() as con:
+            con.execute(f"UPDATE asignaturas SET {asignaciones} WHERE id = ?", (*campos.values(), id_))
+    except sqlite3.IntegrityError as e:
+        raise config.ErrorBamboo("Ya hay otra asignatura con ese nombre.") from e
+
+
+def grupos() -> list[dict]:
+    with conectar() as con:
+        return [dict(f) for f in con.execute("SELECT * FROM grupos ORDER BY nombre COLLATE NOCASE")]
+
+
+def grupo(id_: int) -> dict | None:
+    with conectar() as con:
+        fila = con.execute("SELECT * FROM grupos WHERE id = ?", (id_,)).fetchone()
+    return dict(fila) if fila else None
+
+
+def grupo_id(nombre: str) -> int:
+    """El grupo con ese nombre, creándolo si no existe."""
+    with conectar() as con:
+        con.execute("INSERT OR IGNORE INTO grupos (nombre) VALUES (?)", (nombre,))
+        return con.execute("SELECT id FROM grupos WHERE nombre = ?", (nombre,)).fetchone()[0]
+
+
+def editar_grupo(id_: int, nombre: str, enlaces: str) -> None:
+    try:
+        with conectar() as con:
+            con.execute("UPDATE grupos SET nombre = ?, enlaces = ? WHERE id = ?", (nombre, enlaces, id_))
+    except sqlite3.IntegrityError as e:
+        raise config.ErrorBamboo("Ya hay otro grupo con ese nombre.") from e
+
+
+def borrar_grupo(id_: int) -> None:
+    """Sus asignaturas se quedan, sin grupo (ON DELETE SET NULL)."""
+    with conectar() as con:
+        con.execute("DELETE FROM grupos WHERE id = ?", (id_,))
+
+
+def listar(asignatura_id: int | None = None, desde: str = "", hasta: str = "", grupo_id: int | None = None,
+           texto: str = "") -> list[dict]:
+    """Las grabaciones, la clase más reciente primero. Un filtro vacío no filtra.
+    'texto' se busca en el título, el resumen y la transcripción."""
+    patron = "%" + texto.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     with conectar() as con:
         return [dict(f) for f in con.execute(
             "SELECT g.id, g.titulo, g.fecha, g.estado, g.duracion_s, a.nombre AS asignatura, a.color "
             "FROM grabaciones g JOIN asignaturas a ON a.id = g.asignatura_id "
             "WHERE (:asignatura IS NULL OR g.asignatura_id = :asignatura) "
+            "AND (:grupo IS NULL OR a.grupo_id = :grupo) "
             "AND (:desde = '' OR g.fecha >= :desde) AND (:hasta = '' OR g.fecha <= :hasta) "
+            "AND (:texto = '' OR g.titulo LIKE :patron ESCAPE '\\' OR g.resumen_md LIKE :patron ESCAPE '\\' "
+            "     OR EXISTS (SELECT 1 FROM segmentos s WHERE s.grabacion_id = g.id AND s.texto LIKE :patron ESCAPE '\\')) "
             "ORDER BY g.fecha DESC, g.id DESC",
-            {"asignatura": asignatura_id, "desde": desde, "hasta": hasta})]
+            {"asignatura": asignatura_id, "grupo": grupo_id, "desde": desde, "hasta": hasta,
+             "texto": texto, "patron": patron})]
+
+
+def clase_anterior(g: dict) -> dict | None:
+    """La clase anterior de la misma asignatura que ya está en el vault (para enlazarla)."""
+    with conectar() as con:
+        fila = con.execute(
+            "SELECT * FROM grabaciones WHERE asignatura_id = ? AND vault_path IS NOT NULL AND id != ? "
+            "AND (fecha < ? OR (fecha = ? AND id < ?)) ORDER BY fecha DESC, id DESC LIMIT 1",
+            (g["asignatura_id"], g["id"], g["fecha"], g["fecha"], g["id"])).fetchone()
+    return dict(fila) if fila else None
+
+
+def borrar_grabacion(id_: int) -> None:
+    """Sus hablantes y segmentos se van con ella (ON DELETE CASCADE)."""
+    with conectar() as con:
+        con.execute("DELETE FROM grabaciones WHERE id = ?", (id_,))
 
 
 def recientes(cuantas: int = 5) -> list[dict]:
@@ -92,8 +168,10 @@ def actualizar_grabacion(id_: int, **campos) -> None:
 def grabacion(id_: int) -> dict | None:
     with conectar() as con:
         fila = con.execute(
-            "SELECT g.*, a.nombre AS asignatura, a.color, a.vocabulario "
-            "FROM grabaciones g JOIN asignaturas a ON a.id = g.asignatura_id WHERE g.id = ?", (id_,)).fetchone()
+            "SELECT g.*, a.nombre AS asignatura, a.color, a.vocabulario, a.carpeta_vault, a.enlaces, "
+            "gr.nombre AS grupo, gr.enlaces AS enlaces_grupo FROM grabaciones g "
+            "JOIN asignaturas a ON a.id = g.asignatura_id LEFT JOIN grupos gr ON gr.id = a.grupo_id "
+            "WHERE g.id = ?", (id_,)).fetchone()
     return dict(fila) if fila else None
 
 

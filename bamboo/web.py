@@ -8,10 +8,11 @@ import hashlib
 import hmac
 import uuid
 from contextlib import asynccontextmanager
-from datetime import date
+from collections import Counter
+from datetime import date, timedelta
 from itertools import groupby
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote, urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -21,10 +22,13 @@ from fastapi.templating import Jinja2Templates
 from markdown_it import MarkdownIt
 from starlette.requests import ClientDisconnect
 
-from bamboo import config, db, notes, pipeline, speakers, worker
+from bamboo import config, db, notes, pipeline, speakers, vault, worker
 
 AQUI = Path(__file__).resolve().parent
 COOKIE = "bamboo_sesion"
+COOKIE_TEMA = "bamboo_tema"
+TEMAS = {"claro": "Tema claro", "oscuro": "Tema oscuro"}
+MAX_VOCABULARIO = 500  # Whisper solo usa unas 220 palabras de pista
 DURACION_SESION_S = 365 * 24 * 3600
 MAX_FORM_BYTES = 10_000
 MAX_NOMBRE = 60
@@ -56,9 +60,12 @@ def duracion(segundos: float) -> str:
 
 
 plantillas = Jinja2Templates(directory=AQUI / "templates")
+# ?v=... en el CSS y el JavaScript: cambia con cada versión de esos archivos, así el navegador no usa los de la caché.
+VERSION = str(int(max(f.stat().st_mtime for f in (AQUI / "static").iterdir())))
 plantillas.env.filters.update(fecha=fecha_corta, duracion=duracion, mmss=speakers.mmss)
 plantillas.env.globals.update(ESTADOS=ESTADOS, ROLES=ROLES, COLORES=COLORES, MAX_NOMBRE=MAX_NOMBRE,
-                              MAX_TEXTO=MAX_TEXTO)
+                              MAX_TEXTO=MAX_TEXTO, VERDES=config.VERDES, TEMAS=TEMAS, COOKIE_TEMA=COOKIE_TEMA,
+                              MAX_VOCABULARIO=MAX_VOCABULARIO, VERSION=VERSION)
 _freno_login = asyncio.Lock()
 
 
@@ -105,7 +112,8 @@ async def _leer_form(request: Request) -> dict[str, str]:
         cuerpo += trozo
         if len(cuerpo) > MAX_FORM_BYTES:  # /login es público: nadie debe poder llenar la memoria
             raise HTTPException(413)
-    return {k: v[0] for k, v in parse_qs(cuerpo.decode(errors="replace")).items()}
+    # Una clave repetida (casillas con el mismo nombre, como las notas a enlazar) llega con sus valores por líneas.
+    return {k: "\n".join(v) for k, v in parse_qs(cuerpo.decode(errors="replace"), keep_blank_values=True).items()}
 
 
 @app.exception_handler(config.ErrorBamboo)
@@ -125,8 +133,51 @@ def healthz():
 
 
 @app.get("/")
-def inicio():
-    return RedirectResponse("/panel", status_code=303)
+def raiz():
+    return RedirectResponse("/inicio", status_code=303)
+
+
+def actividad(fechas: list[str], ano: int) -> dict:
+    """Calendario de actividad del año, como el de GitHub: una columna por semana (lunes a domingo) y cada día
+    con 5 niveles de verde según sus clases (por la fecha de la clase; 4 o más, el máximo).
+    No se puede ir antes del año de la primera clase ni pasar del actual; los días antes de la primera clase
+    (el programa aún no existía) y los que no han llegado salen apagados."""
+    hoy = date.today()
+    primero = min([date.fromisoformat(f) for f in fechas] + [hoy])
+    ano = max(primero.year, min(ano, hoy.year))
+    bloque, ultimo = date(ano, 1, 1), date(ano, 12, 31)
+    inicio, fin = max(bloque, primero.replace(day=1)), min(ultimo, hoy)
+    por_dia = Counter(fechas)
+    dia = bloque - timedelta(days=bloque.weekday())
+    semanas, etiquetas = [], []
+    while dia <= ultimo:
+        semana, etiqueta = [], ""
+        for _ in range(7):
+            if dia.day == 1 and dia.year == ano:
+                etiqueta = MESES[dia.month - 1][:3]
+            dentro = inicio <= dia <= fin
+            n = por_dia.get(dia.isoformat(), 0) if dentro else 0
+            semana.append({"fecha": dia.isoformat(), "n": n, "nivel": min(n, 4), "dentro": dentro,
+                           "del_ano": dia.year == ano})
+            dia += timedelta(days=1)
+        semanas.append(semana)
+        etiquetas.append(etiqueta)
+    return {"ano": ano, "semanas": semanas, "etiquetas": etiquetas, "total": sum(d["n"] for s in semanas for d in s),
+            "anterior": ano - 1 if ano > primero.year else None, "siguiente": ano + 1 if ano < hoy.year else None}
+
+
+@app.get("/inicio")
+def inicio(request: Request, ano: str = ""):
+    """La portada: cifras, actividad, últimas clases y accesos."""
+    clases = db.listar()
+    minutos = round(sum(g["duracion_s"] or 0 for g in clases) / 60)
+    cifras = [("asignaturas", len(db.asignaturas()), "asignaturas", "/asignaturas"),
+              ("clases", len(clases), "clases", "/panel"),
+              ("tiempo", f"{minutos // 60} h {minutos % 60} min" if minutos >= 60 else f"{minutos} min", "de audio", "/panel"),
+              ("cola", sum(g["estado"] not in EDITABLE for g in clases), "procesándose", "/subir")]
+    return _pagina(request, "inicio.html", "inicio", cifras=cifras, ultimas=clases[:4],
+                   actividad=actividad([g["fecha"] for g in clases],
+                                       int(ano) if ano.isdecimal() and len(ano) == 4 else date.today().year))
 
 
 @app.get("/login")
@@ -143,7 +194,7 @@ async def entrar(request: Request):
             await asyncio.sleep(1)
             return plantillas.TemplateResponse(request, "login.html", {"error": "Contraseña incorrecta."},
                                                status_code=401)
-    respuesta = RedirectResponse("/panel", status_code=303)
+    respuesta = RedirectResponse("/inicio", status_code=303)
     respuesta.set_cookie(COOKIE, _firma(), max_age=DURACION_SESION_S, httponly=True, samesite="lax")
     return respuesta
 
@@ -155,10 +206,27 @@ def salir():
     return respuesta
 
 
+def _volver(ruta: str) -> str:
+    """Solo rutas de esta web: '//otra.web' o 'http://...' llevarían fuera."""
+    return ruta if ruta.startswith("/") and not ruta.startswith("//") and "\\" not in ruta else "/panel"
+
+
+@app.post("/tema")
+def elegir_tema(form: dict = Depends(_leer_form)):
+    """Claro u oscuro quedan fijados en este navegador (cookie). Hasta elegir uno, se sigue al sistema."""
+    respuesta = RedirectResponse(_volver(form.get("volver", "")), status_code=303)
+    if form.get("tema") in ("claro", "oscuro"):
+        respuesta.set_cookie(COOKIE_TEMA, form["tema"], max_age=DURACION_SESION_S, httponly=True, samesite="lax")
+    else:
+        respuesta.delete_cookie(COOKIE_TEMA)
+    return respuesta
+
+
 @app.get("/subir")
 def subir(request: Request):
     return _pagina(request, "subir.html", "subir", idiomas=config.IDIOMAS, hoy=date.today().isoformat(),
-                   max_bytes=config.MAX_SUBIDA_BYTES)
+                   max_bytes=config.MAX_SUBIDA_BYTES,
+                   idiomas_asignatura={a["nombre"]: a["idioma"] for a in db.asignaturas()})
 
 
 def _fecha_o_vacio(texto: str) -> str:
@@ -168,13 +236,56 @@ def _fecha_o_vacio(texto: str) -> str:
         return ""
 
 
+def _id_o_none(texto: str) -> int | None:
+    return int(texto) if texto.isdecimal() and len(texto) < 10 else None
+
+
 @app.get("/panel")
-def panel(request: Request, asignatura: str = "", desde: str = "", hasta: str = ""):
-    elegida = int(asignatura) if asignatura.isdecimal() and len(asignatura) < 10 else None
+def panel(request: Request, asignatura: str = "", grupo: str = ""):
+    """Las clases: todas, las de una asignatura o las de un grupo."""
+    elegida, grupo_id = _id_o_none(asignatura), _id_o_none(grupo)
+    return _pagina(request, "panel.html", "asignaturas" if elegida or grupo_id else "panel",
+                   meses=_por_meses(db.listar(elegida, grupo_id=grupo_id)), elegida=elegida,
+                   materia=db.asignatura_por_id(elegida) if elegida else None,
+                   grupo_elegido=db.grupo(grupo_id) if grupo_id else None)
+
+
+def _por_meses(clases: list[dict]) -> list:
+    return [(f"{MESES[int(mes[5:]) - 1].capitalize()} {mes[:4]}", list(del_mes))
+            for mes, del_mes in groupby(clases, key=lambda g: g["fecha"][:7])]
+
+
+@app.get("/buscar")
+def buscar(request: Request, q: str = "", asignatura: str = "", desde: str = "", hasta: str = ""):
+    """Busca en el título, el resumen y la transcripción, con filtros de asignatura y fechas."""
+    q, elegida = " ".join(q.split())[:100], _id_o_none(asignatura)
     desde, hasta = _fecha_o_vacio(desde), _fecha_o_vacio(hasta)
-    meses = [(f"{MESES[int(mes[5:]) - 1].capitalize()} {mes[:4]}", list(grupo))
-             for mes, grupo in groupby(db.listar(elegida, desde, hasta), key=lambda g: g["fecha"][:7])]
-    return _pagina(request, "panel.html", "panel", meses=meses, elegida=elegida, desde=desde, hasta=hasta)
+    buscado = bool(q or elegida or desde or hasta)
+    return _pagina(request, "buscar.html", "buscar", q=q, elegida=elegida, desde=desde, hasta=hasta, buscado=buscado,
+                   meses=_por_meses(db.listar(elegida, desde, hasta, texto=q)) if buscado else [])
+
+
+@app.get("/asignaturas")
+def ver_asignaturas(request: Request):
+    """Todas las asignaturas, por grupos, con su engranaje de ajustes."""
+    return _pagina(request, "asignaturas.html", "asignaturas", grupos=db.grupos())
+
+
+@app.post("/asignaturas")
+def crear_asignatura(form: dict = Depends(_leer_form)):
+    """Asignatura nueva sin subir audio; se va directo a sus ajustes (carpeta, grupo...)."""
+    nombre = " ".join(form.get("nombre", "").split())[:80]
+    if not nombre:
+        raise config.ErrorBamboo("Escribe el nombre de la asignatura.")
+    if any(a["nombre"] == nombre for a in db.asignaturas()):
+        raise config.ErrorBamboo("Ya hay una asignatura con ese nombre.")
+    return RedirectResponse(f"/asignatura/{db.asignatura(nombre)['id']}", status_code=303)
+
+
+@app.get("/ajustes")
+def ajustes(request: Request):
+    """Ajustes generales: de momento, vacía."""
+    return _pagina(request, "ajustes.html", "ajustes")
 
 
 def _grabacion(id_: int) -> dict:
@@ -206,7 +317,17 @@ def ver_grabacion(request: Request, id_: int):
                    turnos=speakers.marcar_plegado(turnos, roles), profesor=profesor, avisos=avisos,
                    resumen=_markdown.render(g["resumen_md"]) if g["resumen_md"] else "",
                    idioma=config.IDIOMAS.get(g["idioma"], g["idioma"]), en_marcha=en_marcha,
-                   posicion=worker.posicion(id_))
+                   posicion=worker.posicion(id_), vault=_estado_vault(g))
+
+
+def _estado_vault(g: dict) -> dict:
+    codigo, texto = vault.estado(g)
+    fallos = vault.enlaces_de(g, vault._indice())[1] if codigo in ("ok", "pendiente") else []
+    abrir = ""
+    if codigo == "ok":  # abre la nota en Obsidian (en el PC)
+        abrir = "obsidian://open?" + urlencode({"vault": config.VAULT_DIR.name, "file": g["vault_path"]},
+                                               quote_via=quote)
+    return {"codigo": codigo, "texto": texto, "fallos": fallos, "abrir": abrir}
 
 
 @app.get("/api/grabacion/{id_}/estado")
@@ -365,3 +486,221 @@ def editar_segmento(id_: int, form: dict = Depends(_leer_form)):
         db.cambiar_hablante_segmento(seg, _numero(form["hablante_id"]))
     db.editar_texto(id_, texto)
     return _tras_editar(g, f"#s{id_}")
+
+
+# --- Acciones sobre una grabación (Fase 4) ---------------------------------------------------------
+@app.post("/grabacion/{id_}/reintentar")
+def reintentar(id_: int):
+    """Desde 'error'. Si ya estaba transcrita, solo se rehace el resumen."""
+    return _reencolar(id_, "error", "Solo se reintenta una grabación con error.")
+
+
+@app.post("/grabacion/{id_}/regenerar")
+def regenerar(id_: int):
+    """Desde 'listo': rehace el resumen (y el título, si no se puso a mano) con las voces y frases ya corregidas."""
+    return _reencolar(id_, "listo", "Solo se regenera el resumen de una grabación terminada.")
+
+
+def _reencolar(id_: int, desde: str, mensaje: str) -> RedirectResponse:
+    _grabacion(id_)
+    with db.conectar() as con:  # comprobar y cambiar en una sola orden: dos clics no la encolan dos veces
+        cambiadas = con.execute("UPDATE grabaciones SET estado = 'en_cola', error = NULL WHERE id = ? AND estado = ?",
+                                (id_, desde)).rowcount
+    if not cambiadas:
+        raise HTTPException(409, mensaje)
+    worker.encolar(id_)
+    return RedirectResponse(f"/grabacion/{id_}", status_code=303)
+
+
+@app.post("/grabacion/{id_}/titulo")
+def cambiar_titulo(id_: int, form: dict = Depends(_leer_form)):
+    g = _editable(id_)
+    titulo = " ".join(form.get("titulo", "").split())[:200]
+    if not titulo:
+        raise config.ErrorBamboo("El título no puede quedar vacío.")
+    db.actualizar_grabacion(id_, titulo=titulo, titulo_auto=0)  # ya no lo cambia el resumen
+    return _tras_editar(g, "")
+
+
+@app.get("/grabacion/{id_}/nota.md")
+def descargar_nota(id_: int):
+    g = _grabacion(id_)
+    ruta = config.DATA_DIR / g["nota_path"] if g["nota_path"] else None  # ruta de la base de datos, no del usuario
+    if not ruta or not ruta.is_file():
+        raise HTTPException(404, "Esta grabación aún no tiene nota.")
+    return FileResponse(ruta, media_type="text/markdown; charset=utf-8", filename=ruta.name)
+
+
+@app.post("/grabacion/{id_}/borrar")
+def borrar_grabacion(id_: int):
+    """Borra la grabación, su audio y su nota de data/. La nota del vault se queda: otras notas pueden enlazarla."""
+    g = _editable(id_)
+    _borrar(g)
+    return RedirectResponse(f"/panel?asignatura={g['asignatura_id']}", status_code=303)
+
+
+def _borrar(g: dict) -> None:
+    db.borrar_grabacion(g["id"])  # primero la fila: si algo falla después, solo queda un archivo suelto
+    (config.AUDIO_DIR / f"{g['uuid']}.{g['ext']}").unlink(missing_ok=True)
+    if g["nota_path"]:
+        (config.DATA_DIR / g["nota_path"]).unlink(missing_ok=True)
+
+
+@app.post("/asignatura/{id_}/borrar")
+def borrar_asignatura(id_: int):
+    """La asignatura y todas sus clases (como borrarlas una a una). Las notas del vault se quedan."""
+    a = _asignatura(id_)
+    clases = [db.grabacion(c["id"]) for c in db.listar(id_)]
+    if any(g["estado"] not in EDITABLE for g in clases):
+        raise HTTPException(409, "Alguna clase de esta asignatura se está procesando. Espera a que termine.")
+    for g in clases:
+        _borrar(g)
+    with db.conectar() as con:
+        con.execute("DELETE FROM asignaturas WHERE id = ?", (id_,))
+    carpeta = notes.ruta_nota(a["nombre"], "x", "x").parent
+    if carpeta.is_dir() and not any(carpeta.iterdir()):
+        carpeta.rmdir()
+    return RedirectResponse("/asignaturas", status_code=303)
+
+
+@app.post("/grabacion/{id_}/vault")
+def guardar_en_vault(id_: int):
+    """Botón de la web: crea una nota nueva en el vault (la primera vez, o si la anterior se editó o movió)."""
+    g = _editable(id_)
+    if g["estado"] != "listo":
+        raise config.ErrorBamboo("Solo se guardan en el vault las grabaciones terminadas.")
+    if not g["carpeta_vault"]:
+        raise config.ErrorBamboo("Elige antes la carpeta del vault en los ajustes de la asignatura.")
+    vault.exportar(id_, nueva=True)
+    return RedirectResponse(f"/grabacion/{id_}", status_code=303)
+
+
+# --- Ajustes de asignatura y de grupo ------------------------------------------------------------
+def _asignatura(id_: int) -> dict:
+    a = db.asignatura_por_id(id_)
+    if not a:
+        raise HTTPException(404, "No existe esa asignatura.")
+    return a
+
+
+def _selector_notas(enlaces: str) -> dict | None:
+    """Lo que pinta "Enlazar con": todas las notas que se pueden enlazar, con las guardadas ya marcadas."""
+    if not vault.activo():
+        return None
+    rutas, perdidas = vault.marcadas(enlaces)
+    notas = [{**n, "marcada": n["ruta"] in rutas} for n in vault.notas_enlazables()]
+    return {"notas": notas, "perdidas": perdidas}
+
+
+def _pagina_asignatura(request: Request, a: dict, error: str = "", guardado: bool = False, codigo: int = 200):
+    """Las opciones de los menús son pares (valor, texto)."""
+    opciones = {"grupo": [("", "Sin grupo"), *((str(gr["id"]), gr["nombre"]) for gr in db.grupos()),
+                          ("nuevo", "+ Grupo nuevo…")]}
+    if vault.activo():
+        carpetas, padres = vault.carpetas(), vault.padres()
+        perdida = [(a["carpeta_vault"], f"{a['carpeta_vault']} (ya no está disponible)")] \
+            if a["carpeta_vault"] and a["carpeta_vault"] not in carpetas else []
+        opciones["carpeta"] = [("", "No guardar en Obsidian"), *perdida,
+                               *((c, vault.etiqueta_carpeta(c)) for c in carpetas), ("nueva", "+ Carpeta nueva…")]
+        opciones["padre"] = [(c, vault.etiqueta_carpeta(c)) for c in padres]
+        del_grupo = f"{vault.CARPETA_CLASES}/{a['grupo']}"  # la carpeta nueva va, si existe, en la de su grupo
+        opciones["padre_defecto"] = del_grupo if del_grupo in padres else padres[0]
+    respuesta = _pagina(request, "asignatura.html", "asignaturas", a=a, elegida=a["id"], opciones=opciones,
+                        selector=_selector_notas(a["enlaces"]), idiomas=config.IDIOMAS,
+                        total=len(db.listar(a["id"])), error=error, guardado=guardado)
+    respuesta.status_code = codigo
+    return respuesta
+
+
+@app.get("/asignatura/{id_}")
+def ver_asignatura(request: Request, id_: int, guardado: str = ""):
+    return _pagina_asignatura(request, _asignatura(id_), guardado=bool(guardado))
+
+
+@app.post("/asignatura/{id_}")
+def guardar_asignatura(request: Request, id_: int, form: dict = Depends(_leer_form)):
+    """Todo se comprueba antes de crear nada (grupo o carpeta nuevos): un error no deja cosas a medias."""
+    a = _asignatura(id_)
+    try:
+        nombre = " ".join(form.get("nombre", "").split())[:80]
+        if not nombre:
+            raise config.ErrorBamboo("El nombre no puede estar vacío.")
+        if any(x["nombre"] == nombre and x["id"] != id_ for x in db.asignaturas()):
+            raise config.ErrorBamboo("Ya hay otra asignatura con ese nombre.")
+        color, idioma = form.get("color", ""), form.get("idioma", "")
+        if color not in config.VERDES:
+            raise config.ErrorBamboo("Color no válido.")
+        if idioma not in config.IDIOMAS:
+            raise config.ErrorBamboo("Idioma no válido.")
+        vocabulario = " ".join(form.get("vocabulario", "").split())
+        if len(vocabulario) > MAX_VOCABULARIO:
+            raise config.ErrorBamboo(f"El vocabulario pasa de {MAX_VOCABULARIO} caracteres.")
+        # Sin vault, la página no muestra carpeta ni enlaces: lo guardado se conserva tal cual.
+        enlaces = vault.validar_enlaces(form["enlaces"]) if "enlaces" in form else a["enlaces"]
+
+        grupo, nuevo_grupo = form.get("grupo", ""), " ".join(form.get("nuevo_grupo", "").split())[:60]
+        if grupo == "nuevo" and not nuevo_grupo:
+            raise config.ErrorBamboo("Escribe el nombre del grupo nuevo.")
+        if grupo not in ("", "nuevo") and not db.grupo(_numero(grupo)):
+            raise config.ErrorBamboo("Ese grupo ya no existe.")
+
+        carpeta, padre = form.get("carpeta", a["carpeta_vault"]), form.get("padre", "")
+        nueva_carpeta = " ".join(form.get("nueva_carpeta", "").split())
+        if carpeta == "nueva":
+            if not nueva_carpeta:
+                raise config.ErrorBamboo("Escribe el nombre de la carpeta nueva.")
+            vault.carpeta(padre)
+        elif carpeta and carpeta != a["carpeta_vault"]:  # la que ya tenía se conserva aunque falte
+            carpeta = vault.relativa(carpeta)
+    except config.ErrorBamboo as e:
+        valores = {k: form.get(k, a.get(k, "")) for k in ("nombre", "color", "idioma", "vocabulario", "enlaces")}
+        return _pagina_asignatura(request, {**a, **valores}, error=str(e), codigo=400)
+
+    if carpeta == "nueva":
+        carpeta = vault.crear_carpeta(padre, nueva_carpeta)
+    grupo_id = db.grupo_id(nuevo_grupo) if grupo == "nuevo" else (int(grupo) if grupo else None)
+    db.editar_asignatura(id_, nombre=nombre, color=color, idioma=idioma, vocabulario=vocabulario,
+                         enlaces=enlaces, carpeta_vault=carpeta, grupo_id=grupo_id)
+    return RedirectResponse(f"/asignatura/{id_}?guardado=1", status_code=303)
+
+
+def _grupo(id_: int) -> dict:
+    gr = db.grupo(id_)
+    if not gr:
+        raise HTTPException(404, "No existe ese grupo.")
+    return gr
+
+
+@app.get("/grupo/{id_}")
+def ver_grupo(request: Request, id_: int, guardado: str = ""):
+    return _pagina_grupo(request, _grupo(id_), guardado=bool(guardado))
+
+
+def _pagina_grupo(request: Request, gr: dict, error: str = "", guardado: bool = False, codigo: int = 200):
+    respuesta = _pagina(request, "grupo.html", "asignaturas", gr=gr, guardado=guardado, error=error,
+                        selector=_selector_notas(gr["enlaces"]),
+                        suyas=[a for a in db.asignaturas() if a["grupo_id"] == gr["id"]])
+    respuesta.status_code = codigo
+    return respuesta
+
+
+@app.post("/grupo/{id_}")
+def guardar_grupo(request: Request, id_: int, form: dict = Depends(_leer_form)):
+    gr = _grupo(id_)
+    nombre = " ".join(form.get("nombre", "").split())[:60]
+    try:
+        if not nombre:
+            raise config.ErrorBamboo("El nombre no puede estar vacío.")
+        enlaces = vault.validar_enlaces(form["enlaces"]) if "enlaces" in form else gr["enlaces"]
+        db.editar_grupo(id_, nombre, enlaces)
+    except config.ErrorBamboo as e:
+        return _pagina_grupo(request, {**gr, "nombre": nombre or gr["nombre"], "enlaces": form.get("enlaces", "")},
+                             error=str(e), codigo=400)
+    return RedirectResponse(f"/grupo/{id_}?guardado=1", status_code=303)
+
+
+@app.post("/grupo/{id_}/borrar")
+def borrar_grupo(id_: int):
+    _grupo(id_)
+    db.borrar_grupo(id_)  # sus asignaturas siguen, sin grupo
+    return RedirectResponse("/panel", status_code=303)
