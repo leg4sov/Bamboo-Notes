@@ -221,7 +221,7 @@ PALETA = ["pizarra", "ocre", "terracota", "ciruela", "turquesa", "gris"]  # 6 to
 PLEGAR_SI_TURNO_MENOS_DE_S = 20    # turnos de no-profesor < 20 s → plegados
 AVISO_TURNO_DESDE_S = 20           # no-profesor con un turno >= 20 s → "¿es también el profesor?"
 AVISO_TOTAL_MAS_DE_S = 60          # ... o con > 60 s en total
-MUESTRA_N_FRAGMENTOS = 3           # ▶ reproduce los 3 segmentos más largos
+MUESTRA_N_FRAGMENTOS = 3           # ▶ reproduce 3 segmentos cada vez (ver D88–D89)
 ```
 
 ---
@@ -419,7 +419,7 @@ def sugerir_union(turnos, roles) -> list[int]
     o con total > AVISO_TOTAL_MAS_DE_S → aviso '¿Es también el profesor?'."""
 
 def fragmentos_muestra(segmentos, hablante_id) -> list[tuple[float, float]]
-    """Los MUESTRA_N_FRAGMENTOS segmentos más largos de ese hablante, ordenados por inicio."""
+    """Los MUESTRA_N_FRAGMENTOS segmentos más largos de ese hablante, ordenados por inicio."""  # cambiado: D88–D89
 ```
 
 Las operaciones de BD sobre hablantes (renombrar, cambiar rol, unir, cambiar el hablante de un
@@ -968,3 +968,181 @@ donde difieran del SPEC, mandan estas (no hace falta volver a preguntar).
   ya sí); la clase CSS `pendiente` chocaba con la de la Fase 3.
 - **No** probado: GNOME Web y el iPhone, y el vault real (pendiente del OK de Oleg).
 
+
+---
+
+## Fase 4.1 — Calidad de la transcripción y repaso (plan del 2026-12-05)
+
+### Análisis de la clase real (grabación 6, "Python - bucles", 45,6 min, 23 MB, AAC 64 kbps)
+
+Medido sin GPU sobre una copia (numpy + la base de datos en solo lectura):
+
+- **Procesado:** unos 3 min de subida a nota (deducido de las fechas de los archivos, no cronometrado).
+- **Señal:** sin saturar (pico −0,7 dBFS). Suelo de ruido −41,5 dBFS y voz −22 dBFS: margen de ~19,5 dB
+  (la prueba en casa tenía ~30 dB). El ruido tiene el 22 % de su energía por debajo de 100 Hz (golpes en la
+  mesa, ventilación) y el resto en la banda de la voz (murmullo de clase). La voz casi no tiene agudos
+  (6,6 % por encima de 1 kHz): señal de micro lejos del profesor. Ningún zumbido eléctrico importante.
+- **Transcripción:** 369 frases, 21,2 min con texto. Los 24,2 min sin texto son en su mayoría silencio de
+  verdad (17,5 min); solo hay ~6 s de sonido fuerte seguido sin transcribir. **Whisper no pierde voz.**
+- **Lo que falla:**
+  1. **Alucinaciones sobre el ruido**: "Gracias." ×10, "Gracias por ver el video.", "y y y y y", "... ...".
+     Casi todas caen en la voz `DESCONOCIDO` (frases donde pyannote no oyó a nadie): es el "hablante ruido".
+     Un filtro por reglas quitaría 15 frases seguras y dejaría 13 marcadas para revisar.
+  2. **Términos de programación mal entendidos** (hipótesis, sin escuchar el audio): "Guaynum se distinto
+     de uno" (¿"while num sea distinto de uno"?), "Compensión entera de input" (¿"conversión a entero"?).
+     La asignatura Implantación Web no tiene vocabulario.
+  3. 81 frases de menos de 0,8 s y 18 "demasiado rápidas" (>5 palabras/s): zonas a revisar.
+- **Huecos:** entre frases hay 77 pausas de ≥ 2 s que suman 22,5 min: saltarlas reduce el repaso a la mitad.
+
+### Limpiar el ruido con IA antes de transcribir: no por defecto
+
+Estudios recientes con Whisper sin reentrenar ven que el audio "limpiado" **sube** los errores (los
+artefactos del limpiador confunden al modelo, más cuanto más grande es). Ver arXiv 2603.04710 y
+2512.17562. Además aquí Whisper no pierde voz: el problema son alucinaciones y vocabulario. Por eso:
+limpieza solo como **experimento medido** en la Fase 4.2, y como mucho para una copia "para escuchar".
+
+### Prioridad (Oleg, 2026-12-05): automático antes que perfecto
+
+Hasta 6 h de clase al día: no puede haber revisión a mano. Lo importante es el **resumen y el `.md`**
+(se usarán más adelante para generar PDF u otros formatos); la transcripción se consulta pocas veces.
+La GPU se puede usar (en casa).
+
+### Tareas de la Fase 4.1 (sin dependencias nuevas)
+
+1. **Filtro automático de alucinaciones** (función pura en `speakers.py`, tests con los textos reales):
+   - Se quitan solas: texto vacío o solo puntuación ("... ..."); conectores repetidos ("y y y", "eh eh");
+     frases típicas de Whisper ("gracias", "gracias por ver el video", "subtítulos realizados por la
+     comunidad de amara.org", "suscríbete") cuando la voz es `DESCONOCIDO`.
+   - El resto de frases de `DESCONOCIDO` (pyannote no oyó a nadie) se marcan `segmentos.dudosa`
+     (migración 005): **no van al resumen ni al `.md`**, y en la transcripción salen plegadas como
+     "Posible ruido". Nadie tiene que revisarlas. "No, no, no." de una voz real no se toca.
+   - En `pipeline.run` antes de guardar. Para lo ya procesado: botón "Quitar ruido" (`POST
+     /grabacion/{id}/limpiar`), que aplica lo mismo y rehace resumen y nota.
+2. **Eliminar una frase** (pedido): papelera en el editor del lápiz, con `confirm()`.
+   `POST /segmento/{id}/borrar` (solo `listo`/`error`, 409 si no). Si su voz se queda sin frases, se borra.
+   Rehace el `.md` (y el vault, reglas de D44).
+3. **Eliminar una voz entera** con sus frases (`POST /hablante/{id}/borrar`, `confirm()` con el número).
+4. **Saltar silencios** (pedido), **activado por defecto**: interruptor en el reproductor (recordado en
+   `localStorage`). Si entre una frase y la siguiente hay ≥ 1,5 s, salta a 0,2 s antes de la siguiente (las
+   frases plegadas como "Posible ruido" también se saltan). Añadir `data-fin` a las frases.
+5. **Resumen**: el prompt recibe solo frases no dudosas y una línea con el vocabulario de la asignatura
+   ("términos que pueden salir mal escritos: …") para que corrija "Guaynum" → "while num" al resumir.
+6. Todo con el estilo actual; tests en `test_logica.py`/`test_web.py`.
+
+### Fase 4.2 — Pruebas con GPU (descargas con OK de Oleg)
+
+Medir en tramos de esta clase, de forma automática: alucinaciones, términos técnicos reconocidos (while,
+for, input, range…) y, si Oleg corrige un tramo de ~3 min (opcional, una vez), la tasa de error (WER):
+- `large-v3-turbo` (actual) vs `large-v3` (cabe en 8 GB; algo más lento).
+- `BSC-LT/whisper-large-v3-LoS` (large-v3 ajustado con ~8.100 h de castellano, catalán, gallego y euskera;
+  hay que convertirlo a CTranslate2). Sobre todo por el catalán.
+- Con y sin vocabulario; vocabulario automático sacado de las notas del vault de la asignatura (idea).
+- Filtro de graves a 80 Hz (ffmpeg) y DeepFilterNet3 (MIT/Apache; instalarlo en un entorno aparte).
+Se queda lo que gane con datos.
+
+### Sin código, desde ya
+
+- Rellenar el vocabulario de Implantación Web: `Python, while, for, input, int, print, range, factorial,
+  bucle, iterar` (y los nombres de los compañeros).
+- Grabar con el móvil cerca del profesor y no apoyado en la mesa donde se teclea.
+- iPhone, Notas de voz: calidad de audio "Sin pérdida" (ahora se graba comprimido a 64 kbps).
+
+### Fase 4.1: decisiones (2026-12-05)
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D73 | 2026-12-05 | Reglas del filtro (`speakers.clasificar_ruido`, texto en minúsculas, sin acentos ni signos). Se quita **de cualquier voz**: sin palabras; "Gracias por ver el vídeo"; una o dos palabras repetidas si todas son conectores (`y e o eh em mm mmm`). **Solo en `DESCONOCIDO`**: cualquier otra repetición y las frases típicas de Whisper ("Gracias.", subtítulos de Amara, "Suscríbete"), siempre la frase entera. El resto de `DESCONOCIDO` queda `dudosa` | amplía "conectores repetidos" para cubrir "y ahora y ahora". "Gracias por ver el vídeo" nunca es clase: sale igual en los 5 modelos y configuraciones probados con GPU sobre 19 min de la grabación 6 (dato de la sesión de la Fase 4.2). De una voz real, "No, no, no." o "Gracias." se quedan |
+| D74 | 2026-12-05 | Una frase dudosa deja de serlo si se corrige su texto, se cambia su hablante o se une su voz con otra. "Guardar" sin cambios no hace nada | lo que Oleg toca a mano no debe quedar fuera del resumen. Límite conocido: si la frase corregida sigue en `DESCONOCIDO`, "Quitar ruido" reaparece y la volvería a plegar (haría falta marcarla como revisada) |
+| D75 | 2026-12-05 | Borrar frase, borrar voz y "Quitar ruido" se rechazan (400) si la grabación se quedaría sin frases; no cambia nada | sin frases, `pipeline.run` la daría por no transcrita y volvería a usar la GPU |
+| D76 | 2026-12-05 | "Quitar ruido" solo desde `listo`, solo sale si cambiaría algo y la confirmación dice cuántas frases se quitan y cuántas se pliegan. El cambio de datos y el de estado van en una transacción | lo quitado no se recupera |
+| D77 | 2026-12-05 | Las dudosas no van al resumen, al `.md` ni al vault, ni cuentan para "¿Es también el profesor?". Siguen en la transcripción, en la búsqueda y en el tiempo hablado de su voz | |
+| D78 | 2026-12-05 | "Saltar silencios": los huecos se calculan con las frases que no son ruido (incluye el silencio inicial); una frase pulsada se oye entera aunque sea ruido; no actúa en "▶ Muestra"; el ruido plegado no se abre solo. En el móvil el botón es solo icono y se oculta la duración total del reproductor | que la barra siga siendo usable a 375 px |
+| D79 | 2026-12-05 | El vocabulario entra en `prompts/resumen.txt` (`{{vocabulario}}`; vacío = "ninguno indicado"). `unir.txt` no lo lleva | une resúmenes que ya vienen corregidos |
+| D80 | 2026-12-05 | Al eliminar una frase se vuelve a la de al lado. La confirmación va en el botón (`data-confirmar`), porque comparte formulario con "Guardar" | no perder el sitio en una clase de 45 min |
+
+### Fase 4.1: verificado (2026-12-05)
+
+- `test_logica.py` (filtro con los textos reales; pipeline completo con transcripción y Ollama simulados) y
+  `test_web.py` pasan.
+- Migración 005 sobre una copia de `data/app.db`: mismas filas, `integrity_check` ok, `foreign_key_check` vacío.
+  `data/app.db` sin cambios (MD5 igual).
+- Grabación 6 (copia), "Quitar ruido": 369 → 354 frases (**15 quitadas**) y **10** plegadas como "Posible ruido"
+  (el análisis estimaba 13). Las líneas que recibiría el modelo no las incluyen; la `.md` tampoco. Quedan 2
+  "Gracias." en la voz de un compañero (quizá ruido): de una voz real no se quitan.
+- Navegador integrado, sobre la copia: saltar silencios (de 01:07 a 03:26; 81 huecos, unos 23 min de 45), pulsar
+  una frase de ruido la reproduce, apagado se recuerda al recargar, eliminar frase (también cancelando), borrar
+  voz, 375 px sin desbordamiento.
+- **No** probado: resumen real con Ollama (ni si el vocabulario corrige "Guaynum"), una transcripción nueva con GPU,
+  el iPhone ni el vault real.
+
+### Fase 4.2: resultados (2026-12-05, GPU de Oleg, 19 min de la grabación 6 en 3 tramos)
+
+| Configuración | Transcribir 19 min | Términos técnicos | Frases inventadas |
+|---|---|---|---|
+| `large-v3-turbo` (antes) | 11,7 s | 24 | 5 |
+| turbo + vocabulario | 11,4 s | 24 | 6 |
+| `large-v3` | 16,5 s | 25 | 8 |
+| **`large-v3` + vocabulario** | **16,8 s** | **38** | 9 |
+| `large-v3` + vocabulario + filtro de graves 80 Hz | 16,8 s | 38 | 9 |
+
+- `large-v3` con vocabulario acierta lo que turbo destrozaba: "¿Cómo haríamos esto con un for? Vamos a sustituir
+  el while por un for" (turbo: "...por lo mejor? Por favor. Vamos a suscribir el guayo"), "Conversión entera de
+  input, int", "while num mayor que 1". El filtro de graves no aporta. Las frases inventadas son las mismas en
+  todas: las quita el filtro de la Fase 4.1.
+- **D81 (aprobado por Oleg):** `WHISPER_MODEL=large-v3` en `.env` y `.env.example` (3,09 GB descargados).
+- Sin probar: `BSC-LT/whisper-large-v3-LoS-punctuated` (catalán; 6,18 GB, falta audio real en catalán) y
+  DeepFilterNet3 (no ataca el problema real: Whisper no pierde voz).
+
+### Fase 4.1, ampliación: voces por palabra, bucles y aviso (2026-12-05)
+
+Pedido por Oleg: "siguen habiendo frases que no tienen sentido como lo de ¿y el verde? que se repite muchas veces
+... en la parte de hablantes añade una opción de quitar ese aviso ... el programa se lía en el momento que se cambia
+de hablante y asigna una frase a quien no es". Medido por la sesión de la Fase 4.2 (large-v3, clase 6 entera): el
+13 % de las frases tenían palabras de 2 o más voces y el 5,8 % de las palabras acababan en la voz equivocada.
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D82 | 2026-12-05 | **Voz por palabra** (`speakers.partir_por_voz`): cada frase de whisperx se parte donde cambia la voz de sus palabras. Palabra sin voz: la de la anterior; ninguna con voz: `DESCONOCIDO`; sin lista de palabras (idioma sin alineado): la frase entera. Un tramo de 1 palabra y menos de 0,6 s se pega al vecino. El corte se mueve a la puntuación más cercana (≤ 3 palabras) sin alcanzar el corte vecino | whisperx pone una sola voz por frase; los tiempos de las palabras no son exactos |
+| D83 | 2026-12-05 | La diarización usa `exclusive_speaker_diarization` (sin solapes), llamando al modelo directamente (`transcribe.tabla_voces`) | es la salida que pyannote 4 recomienda para casar con texto; ganancia pequeña (5,8 → 5,5 %) |
+| D84 | 2026-12-05 | **Bucles** (`speakers.quitar_bucles`, antes del filtro de ruido): 3 o más frases **seguidas** iguales, de ≤ 6 palabras y con menos de 15 s de pausa, quedan en la primera (con el `fin` de la última), sea cual sea la voz. "Quitar ruido" lo aplica también | 2 seguidas pueden ser diálogo. En clases ya procesadas se arregla sin GPU |
+| D85 | 2026-12-05 | "No es el profesor" en el aviso: `hablantes.aviso_descartado` (migración 006). No hay botón para recuperar el aviso | no había forma de quitarlo |
+| D86 | 2026-12-05 | "Volver a transcribir" (`POST /grabacion/{id}/retranscribir`), desde `listo` o `error` si ya hay transcripción: borra frases y voces y encola, en una transacción; 400 sin tocar nada si falta el audio. El resumen viejo sigue hasta que sale el nuevo | aplicar las mejoras sin volver a subir; se pierde lo hecho a mano y la confirmación lo dice |
+
+**Verificado:** `test_logica.py` (con los dos cortes reales en el formato de whisperx) y `test_web.py` pasan.
+Sin GPU: `tabla_voces` contra el `assign_word_speakers` real, y el modelo de pyannote en CPU con voz sintética
+(`espeak-ng`) devuelve la salida sin solapes con dos voces. Migración 006 sobre una copia de la base real (versión 5,
+mismas filas, `integrity_check` ok). Grabación 6 (copia, 373 frases), "Quitar ruido": 365; fuera 3 "¿Y el verde?" y
+5 "¿De una?". Quedan 2 "¿Y el verde?" porque entre ellos hay un "Ah, no.". (Superado por D87: queda uno.) En el navegador integrado: descartar un
+aviso, "Volver a transcribir" (cancelando y aceptando; queda en cola) y 375 px sin desbordamiento.
+
+**No probado:** `transcribe.py` entero con GPU sobre audio real, así que el efecto de D82 y D83 en la clase 6 se verá
+al volver a transcribirla.
+
+### Fase 4.1: bucles con frases en medio (2026-12-05)
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D87 | 2026-12-05 | Además de D84: la misma frase corta **4 o más veces**, cada una a menos de 15 s de la anterior **aunque haya otras en medio**, queda solo en la primera; las de en medio no se tocan y la primera no alarga su `fin` por esta regla | en la salida `large-v3` de la clase 6, un "Ah, no." partía 9 "¿Y el verde?" y quedaban 3. Con 4 se salva "son nueve", que se repite 3 veces de verdad. Límite: una muletilla real y corta ("Vale.", "Sí.") dicha 4 veces tan seguidas también se quedaría en una; en las grabaciones actuales no pasa |
+
+**Verificado** (sin GPU, salida real de whisperx `large-v3` con diarización exclusiva, guardada por la sesión de la
+Fase 4.2): `partir_por_voz` 403 → 446 frases; con todo el filtro, 420: fuera 9 "Gracias.", 8 "¿Y el verde?",
+7 "¿De una?", 1 "Gracias por ver el vídeo" y 1 de solo signos; 14 dudosas. Una segunda pasada no quita nada.
+Sobre la base real en solo lectura (grabación 6, 373 frases), "Quitar ruido" dejaría 364.
+
+### Fase 4.1: "Otra muestra" (2026-12-05)
+
+Pedido por Oleg: "en la parte de las muestras pon que puedas escuchar otra muestra porque hay veces que escuchas la
+muestra y es ruido o no se entiende bien cuál es la voz".
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D88 | 2026-12-05 | Hasta 12 fragmentos por voz, en tandas de 3. "▶ Muestra" pone la tanda actual; "Otra muestra" pasa a la siguiente (tras la última, la primera) y la reproduce. El botón solo sale con más de 3 fragmentos | lo pedido, sin rutas nuevas ni cambios en la base |
+| D89 | 2026-12-05 | Los fragmentos se ordenan por **palabras distintas** (a igualdad, por duración), ya no solo por duración; las frases dudosas solo salen si la voz no tiene otras | en la clase 6, entre los más largos había "bucle." (8,9 s), "¿Está en campo entonces, profe?" (15 s) y un "De una, de una..."; con la duración sonaba silencio o un bucle |
+
+**Verificado:** `test_logica.py` y `test_web.py` pasan. En el navegador integrado, sobre una copia de `data/`: en la
+clase 6 cada voz tiene 4 tandas, "Otra muestra" las recorre y vuelve a la primera, una tanda suena entera y para,
+"⏸ Parar" funciona, a 375 px no hay desbordamiento y no hay errores de consola. No se ha escuchado el sonido: se ha
+comprobado la posición del reproductor.
+
+**Límite conocido:** en voces con pocas frases largas, las últimas tandas traen fragmentos demasiado cortos para
+reconocer a nadie (en la clase 6, uno de 0,3 s de "Hablante 5").

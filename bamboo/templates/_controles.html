@@ -45,3 +45,11 @@
   </div>
 </details>
 {% endmacro %}
+
+{# Escuchar una voz. "Otra muestra" solo sale si hay más de una tanda (3: speakers.MUESTRA_N_FRAGMENTOS). #}
+{% macro muestra(v) %}
+<span class="muestra">
+  <button type="button" class="secundaria" data-fragmentos="{{ v.muestra | tojson }}"{% if not v.muestra %} disabled{% endif %}>▶ Muestra</button>
+  {% if v.muestra | length > 3 %}<button type="button" class="secundaria" data-otra title="Escuchar otros fragmentos de esta voz"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.5M20 3.5v5h-5"/></svg>Otra muestra</button>{% endif %}
+</span>
+{% endmacro %}

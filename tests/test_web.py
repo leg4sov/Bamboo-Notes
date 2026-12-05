@@ -266,7 +266,132 @@ def probar_panel(puerto, sesion):
     assert "Laura" not in nota() and "**Hablante 3** [00:00]" in nota()
     assert [s["hablante_id"] for s in db.segmentos(2)] == [ajena["A"]]  # la otra clase, intacta
 
+    probar_fase41(ver, enviar)
+    probar_aviso_y_retranscribir(ver, enviar)
     probar_fase4(puerto, sesion, ver, enviar)
+
+
+def probar_fase41(ver, enviar):
+    """Quitar ruido y borrar frases y voces, sobre una grabación propia que se borra al final."""
+    id_ = pipeline.crear_grabacion(silencio(config.DATA_DIR / "c.wav"), "Ruido", "2026-12-05", "Bucles", None,
+                                   mover=True)
+    filas = [{"etiqueta": e, "nombre": n, "rol": r, "color": "pizarra"} for e, n, r in
+             [("A", "Profesor", "profesor"), ("B", "Eva", "alumno"), ("DESCONOCIDO", "Desconocido", "otro")]]
+    db.guardar_transcripcion(id_, filas, [
+        {"hablante": h, "inicio_s": i * 10, "fin_s": i * 10 + 2, "texto": t} for i, (h, t) in enumerate([
+            ("A", "Hoy vemos bucles."), ("DESCONOCIDO", "Gracias."), ("B", "No, no, no."),
+            ("DESCONOCIDO", "Frase rara."), ("DESCONOCIDO", "Otra rara."), ("A", "Fin.")])])
+    voz = {h["etiqueta"]: h["id"] for h in db.hablantes(id_)}
+    ids = [s["id"] for s in db.segmentos(id_)]
+    textos = lambda: [s["texto"] for s in db.segmentos(id_)]
+    nota = lambda: (config.DATA_DIR / db.grabacion(id_)["nota_path"]).read_text(encoding="utf-8")
+
+    # En marcha no se toca nada
+    for ruta in (f"/grabacion/{id_}/limpiar", f"/segmento/{ids[0]}/borrar", f"/hablante/{voz['B']}/borrar"):
+        assert enviar(ruta)[0] == 409, ruta
+    assert len(textos()) == 6
+    db.actualizar_grabacion(id_, estado="listo", resumen_md="## Resumen\nx")
+    pagina = ver(f"/grabacion/{id_}")[2]
+    assert f'action="/grabacion/{id_}/limpiar"' in pagina and "no se pueden recuperar): 1." in pagina
+    assert pagina.count('formaction="/segmento/') == 6 and pagina.count("Borrar voz</button>") == 3
+    assert "con todas sus frases (3)" in pagina and 'data-fin="2.0"' in pagina and 'id="silencios"' in pagina
+    assert "Posible ruido ·" not in pagina
+
+    # Quitar ruido: fuera "Gracias.", el resto sin voz queda dudoso y se regenera como siempre
+    assert enviar(f"/grabacion/{id_}/limpiar") == (303, f"/grabacion/{id_}")
+    assert db.grabacion(id_)["estado"] == "en_cola"
+    assert textos() == ["Hoy vemos bucles.", "No, no, no.", "Frase rara.", "Otra rara.", "Fin."]
+    assert [s["dudosa"] for s in db.segmentos(id_)] == [0, 0, 1, 1, 0]
+    assert enviar(f"/grabacion/{id_}/limpiar")[0] == 409
+    db.actualizar_grabacion(id_, estado="listo")
+    pagina = ver(f"/grabacion/{id_}")[2]
+    assert "Posible ruido ·" in pagina and 'class="turno plegado c-ocre ruido"' not in pagina
+    assert 'class="turno plegado c-pizarra ruido"' in pagina and "/limpiar" not in pagina  # ya no queda nada
+
+    # Corregir una dudosa la recupera; guardar sin cambiar nada, no
+    assert enviar(f"/segmento/{ids[3]}", texto="Frase rara.")[0] == 303 and db.segmento(ids[3])["dudosa"] == 1
+    assert enviar(f"/segmento/{ids[3]}", texto="Frase buena.")[0] == 303 and db.segmento(ids[3])["dudosa"] == 0
+    assert "Frase buena." in nota() and "Otra rara." not in nota()
+    assert enviar(f"/segmento/{ids[4]}", texto="Otra rara.", hablante_id=voz["A"])[0] == 303
+    assert db.segmento(ids[4])["dudosa"] == 0 and "Otra rara." in nota()
+
+    # Borrar una frase: se vuelve a la de al lado; si su voz queda vacía, desaparece
+    assert enviar(f"/segmento/{ids[2]}/borrar") == (303, f"/grabacion/{id_}#s{ids[3]}")
+    assert db.hablante(voz["B"]) is None and "No, no, no." not in nota()
+    assert enviar(f"/segmento/{ids[2]}/borrar")[0] == 404
+    assert enviar(f"/segmento/{ids[5]}/borrar") == (303, f"/grabacion/{id_}#s{ids[4]}")  # la última: la anterior
+
+    # Borrar una voz entera con sus frases; nunca se queda la grabación sin frases
+    assert enviar(f"/hablante/{voz['DESCONOCIDO']}/borrar") == (303, f"/grabacion/{id_}#hablantes")
+    assert db.hablante(voz["DESCONOCIDO"]) is None and textos() == ["Hoy vemos bucles.", "Otra rara."]
+    assert "Frase buena." not in nota()
+    assert enviar(f"/hablante/{voz['A']}/borrar")[0] == 400 and len(textos()) == 2
+    assert enviar(f"/segmento/{ids[0]}/borrar")[0] == 303
+    assert enviar(f"/segmento/{ids[4]}/borrar")[0] == 400 and textos() == ["Otra rara."]
+
+    # "Quitar ruido" que lo borraría todo: error y no cambia ni el estado
+    db.editar_texto(ids[4], "y y y")
+    assert enviar(f"/grabacion/{id_}/limpiar")[0] == 400
+    assert db.grabacion(id_)["estado"] == "listo" and textos() == ["y y y"]
+    materia = db.grabacion(id_)["asignatura_id"]
+    assert enviar(f"/asignatura/{materia}/borrar")[0] == 303
+
+
+def probar_aviso_y_retranscribir(ver, enviar):
+    """Bucles en "Quitar ruido", "No es el profesor" y "Volver a transcribir", sobre una grabación propia."""
+    id_ = pipeline.crear_grabacion(silencio(config.DATA_DIR / "d.wav"), "Bucles", "2026-12-05", "Verde", None,
+                                   mover=True)
+    pagina = ver(f"/grabacion/{id_}")[2]
+    assert "/retranscribir" not in pagina
+    filas = [{"etiqueta": e, "nombre": n, "rol": r, "color": "pizarra"} for e, n, r in
+             [("A", "Profesor", "profesor"), ("B", "Eva", "alumno")]]
+    db.guardar_transcripcion(id_, filas, [
+        {"hablante": h, "inicio_s": i, "fin_s": f, "texto": t} for h, i, f, t in [
+            ("A", 0, 60, "Hoy vemos bucles."), ("B", 60, 90, "Mi pregunta larga."), ("A", 90, 91, "¿Y el verde?"),
+            ("B", 92, 93, "¿Y el verde?"), ("A", 94, 99, "¿Y el verde?")]])
+    voz = {h["etiqueta"]: h["id"] for h in db.hablantes(id_)}
+    descartar = f"/hablante/{voz['B']}/descartar-aviso"
+    assert enviar(descartar)[0] == 409 and enviar(f"/grabacion/{id_}/retranscribir")[0] == 409   # en cola
+    db.actualizar_grabacion(id_, estado="listo", resumen_md="## Resumen\nx")
+
+    # El aviso se puede descartar y no vuelve
+    pagina = ver(f"/grabacion/{id_}")[2]
+    assert "¿Es también el profesor?" in pagina and f'action="{descartar}"' in pagina and 'class="contador"' in pagina
+    assert enviar(descartar) == (303, f"/grabacion/{id_}#hablantes") and db.hablante(voz["B"])["aviso_descartado"] == 1
+    pagina = ver(f"/grabacion/{id_}")[2]
+    assert "¿Es también el profesor?" not in pagina and 'class="contador"' not in pagina
+    assert enviar("/hablante/999999/descartar-aviso")[0] == 404
+
+    # "Quitar ruido" también deshace los bucles: queda la primera, que dura hasta el final
+    assert "no se pueden recuperar): 2." in pagina
+    assert enviar(f"/grabacion/{id_}/limpiar")[0] == 303
+    assert [(s["inicio_s"], s["fin_s"]) for s in db.segmentos(id_)] == [(0, 60), (60, 90), (90, 99)]
+    db.actualizar_grabacion(id_, estado="listo")
+
+    # Volver a transcribir: sin audio no se borra nada; con audio, fuera frases y voces y a la cola (una vez)
+    ruta = f"/grabacion/{id_}/retranscribir"
+    g = db.grabacion(id_)
+    audio = config.AUDIO_DIR / f"{g['uuid']}.{g['ext']}"
+    audio.rename(audio.with_suffix(".no"))
+    assert enviar(ruta)[0] == 400 and len(db.segmentos(id_)) == 3 and db.grabacion(id_)["estado"] == "listo"
+    audio.with_suffix(".no").rename(audio)
+    assert f'action="{ruta}"' in ver(f"/grabacion/{id_}")[2]
+    db.actualizar_grabacion(id_, estado="error", error="fallo")                                # también desde error
+    assert enviar(ruta) == (303, f"/grabacion/{id_}")
+    assert (db.grabacion(id_)["estado"], db.grabacion(id_)["error"]) == ("en_cola", None)
+    assert db.segmentos(id_) == [] and db.hablantes(id_) == [] and audio.is_file()
+    assert enviar(ruta)[0] == 409 and enviar("/grabacion/999/retranscribir")[0] == 404
+    db.actualizar_grabacion(id_, estado="listo")
+
+    # "Otra muestra" solo sale cuando la voz tiene más de los 3 fragmentos que suenan de una vez
+    for frases, botones in ((3, 0), (4, 1)):
+        with db.conectar() as con:
+            db.borrar_transcripcion(con, id_)
+        db.guardar_transcripcion(id_, filas[:1], [{"hablante": "A", "inicio_s": i, "fin_s": i + 1, "texto": "Hola."}
+                                                  for i in range(frases)])
+        pagina = ver(f"/grabacion/{id_}")[2]
+        assert pagina.count("data-otra") == botones and pagina.count("data-fragmentos") == 1
+    assert enviar(f"/asignatura/{g['asignatura_id']}/borrar")[0] == 303
 
 
 def probar_fase4(puerto, sesion, ver, enviar):

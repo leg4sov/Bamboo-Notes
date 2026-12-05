@@ -119,10 +119,13 @@ def _transcribir(g: dict, wav: Path) -> list[dict]:
 def _resumir(grabacion_id: int) -> None:
     g = db.grabacion(grabacion_id)
     hablantes = {h["id"]: h for h in db.hablantes(grabacion_id)}
-    lineas = summarize.lineas_de_turnos(speakers.agrupar_turnos(db.segmentos(grabacion_id)), hablantes)
+    turnos = speakers.agrupar_turnos(speakers.fiables(db.segmentos(grabacion_id)))
+    if not turnos:
+        raise config.ErrorBamboo("Todas las frases parecen ruido: no hay nada fiable que resumir.")
+    lineas = summarize.lineas_de_turnos(turnos, hablantes)
     config.obligatorio("OLLAMA_MODEL")
     try:
-        resumen = summarize.resumir(lineas)
+        resumen = summarize.resumir(lineas, g["vocabulario"])
         db.actualizar_grabacion(grabacion_id, resumen_md=resumen)
         if g["titulo"] is None or g["titulo_auto"]:
             db.actualizar_grabacion(grabacion_id, titulo=summarize.titulo(resumen) or None,
@@ -143,7 +146,7 @@ def run(grabacion_id: int) -> None:
             _estado(grabacion_id, "convirtiendo")
             audio.a_wav(config.AUDIO_DIR / f"{g['uuid']}.{g['ext']}", wav)
             summarize.liberar_gpu()  # otros modelos de Ollama cargados dejarían sin VRAM a Whisper
-            segmentos = _transcribir(g, wav)
+            segmentos = speakers.limpiar_transcripcion(_transcribir(g, wav))  # fuera lo que Whisper inventa
             if not segmentos:
                 raise config.ErrorBamboo("No se ha detectado voz en el audio.")
             db.guardar_transcripcion(grabacion_id, speakers.construir_hablantes(segmentos), segmentos)

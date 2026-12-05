@@ -304,6 +304,7 @@ def ver_grabacion(request: Request, id_: int):
     for h in db.hablantes(id_):
         voces[h["id"]] = {
             **h, "tiempo": tiempos.get(h["id"], 0.0),
+            "frases": sum(s["hablante_id"] == h["id"] for s in segmentos),
             "tono": speakers.tono(h),
             "muestra": [[s["inicio_s"], s["fin_s"]] for s in speakers.fragmentos_muestra(segmentos, h["id"])]}
     roles = {i: h["rol"] for i, h in voces.items()}
@@ -311,13 +312,26 @@ def ver_grabacion(request: Request, id_: int):
     profesores = [h for h in voces.values() if h["rol"] == "profesor"]
     # El aviso propone unir con el profesor que más habla; sin profesor no hay con quién.
     profesor = max(profesores, key=lambda h: h["tiempo"], default=None)
-    avisos = [voces[i] for i in speakers.sugerir_union(turnos, roles)] if profesor else []
+    fiables = [t for t in turnos if not t["dudosa"]]  # el ruido no hace a nadie sospechoso de ser el profesor
+    descartadas = {i for i, h in voces.items() if h["aviso_descartado"]}
+    avisos = [voces[i] for i in speakers.sugerir_union(fiables, roles, descartadas)] if profesor else []
     en_marcha = g["estado"] not in EDITABLE
     return _pagina(request, "grabacion.html", "panel", g=g, voces=voces,
                    turnos=speakers.marcar_plegado(turnos, roles), profesor=profesor, avisos=avisos,
+                   ruido=_ruido(segmentos, voces) if g["estado"] == "listo" else None,
                    resumen=_markdown.render(g["resumen_md"]) if g["resumen_md"] else "",
                    idioma=config.IDIOMAS.get(g["idioma"], g["idioma"]), en_marcha=en_marcha,
                    posicion=worker.posicion(id_), vault=_estado_vault(g))
+
+
+def _ruido(segmentos: list[dict], voces: dict) -> dict | None:
+    """Lo que haría ahora "Quitar ruido". None si no cambiaría nada (el botón no sale)."""
+    filas = [{**s, "hablante": voces[s["hablante_id"]]["etiqueta"]} for s in segmentos]
+    limpios = speakers.limpiar_transcripcion(filas)
+    ya_dudosas = {s["id"] for s in segmentos if s["dudosa"]}
+    quitar = len(filas) - len(limpios)
+    marcar = sum(s["dudosa"] and s["id"] not in ya_dudosas for s in limpios)
+    return {"quitar": quitar, "marcar": marcar} if quitar or marcar else None
 
 
 def _estado_vault(g: dict) -> dict:
@@ -488,24 +502,71 @@ def editar_segmento(id_: int, form: dict = Depends(_leer_form)):
     return _tras_editar(g, f"#s{id_}")
 
 
+@app.post("/segmento/{id_}/borrar")
+def borrar_segmento(id_: int):
+    """La papelera del lápiz. Se vuelve a la frase de al lado, para no perder el sitio."""
+    seg = _segmento(id_)
+    g = _editable(seg["grabacion_id"])
+    orden = [s["id"] for s in db.segmentos(g["id"])]
+    i = orden.index(id_)
+    db.borrar_segmento(seg)  # no deja borrar la única: siempre queda una vecina
+    return _tras_editar(g, f"#s{orden[i + 1] if i + 1 < len(orden) else orden[i - 1]}")
+
+
+@app.post("/hablante/{id_}/descartar-aviso")
+def descartar_aviso(id_: int):
+    """"No es el profesor". La nota no cambia: no hay nada que rehacer."""
+    h = _hablante(id_)
+    g = _editable(h["grabacion_id"])
+    db.descartar_aviso(id_)
+    return RedirectResponse(f"/grabacion/{g['id']}#hablantes", status_code=303)
+
+
+@app.post("/hablante/{id_}/borrar")
+def borrar_hablante(id_: int):
+    h = _hablante(id_)
+    g = _editable(h["grabacion_id"])
+    db.borrar_hablante(h)
+    return _tras_editar(g, "#hablantes")
+
+
 # --- Acciones sobre una grabación (Fase 4) ---------------------------------------------------------
 @app.post("/grabacion/{id_}/reintentar")
 def reintentar(id_: int):
     """Desde 'error'. Si ya estaba transcrita, solo se rehace el resumen."""
-    return _reencolar(id_, "error", "Solo se reintenta una grabación con error.")
+    return _reencolar(id_, ("error",), "Solo se reintenta una grabación con error.")
 
 
 @app.post("/grabacion/{id_}/regenerar")
 def regenerar(id_: int):
     """Desde 'listo': rehace el resumen (y el título, si no se puso a mano) con las voces y frases ya corregidas."""
-    return _reencolar(id_, "listo", "Solo se regenera el resumen de una grabación terminada.")
+    return _reencolar(id_, ("listo",), "Solo se regenera el resumen de una grabación terminada.")
 
 
-def _reencolar(id_: int, desde: str, mensaje: str) -> RedirectResponse:
+@app.post("/grabacion/{id_}/limpiar")
+def limpiar(id_: int):
+    """El filtro de alucinaciones para lo ya procesado; después se rehacen el resumen y la nota."""
+    return _reencolar(id_, ("listo",), "Solo se quita el ruido de una grabación terminada.", antes=db.quitar_ruido)
+
+
+@app.post("/grabacion/{id_}/retranscribir")
+def retranscribir(id_: int):
+    """Desde el audio otra vez, con el transcriptor de ahora. Se pierde lo hecho a mano sobre la transcripción."""
+    g = _grabacion(id_)
+    if not (config.AUDIO_DIR / f"{g['uuid']}.{g['ext']}").is_file():  # antes de borrar nada
+        raise config.ErrorBamboo("Falta el archivo de audio: no se puede volver a transcribir.")
+    return _reencolar(id_, EDITABLE, "La grabación ya se está procesando.", antes=db.borrar_transcripcion)
+
+
+def _reencolar(id_: int, desde: tuple[str, ...], mensaje: str, antes=None) -> RedirectResponse:
+    """'antes(con, id)' cambia los datos en la misma transacción: si falla, tampoco cambia el estado."""
     _grabacion(id_)
     with db.conectar() as con:  # comprobar y cambiar en una sola orden: dos clics no la encolan dos veces
-        cambiadas = con.execute("UPDATE grabaciones SET estado = 'en_cola', error = NULL WHERE id = ? AND estado = ?",
-                                (id_, desde)).rowcount
+        huecos = ", ".join("?" * len(desde))
+        cambiadas = con.execute(f"UPDATE grabaciones SET estado = 'en_cola', error = NULL "
+                                f"WHERE id = ? AND estado IN ({huecos})", (id_, *desde)).rowcount
+        if cambiadas and antes:
+            antes(con, id_)
     if not cambiadas:
         raise HTTPException(409, mensaje)
     worker.encolar(id_)

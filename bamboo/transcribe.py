@@ -14,7 +14,17 @@ import sys
 import warnings
 from pathlib import Path
 
-from bamboo import config
+from bamboo import config, speakers
+
+
+def tabla_voces(anotacion):
+    """La anotación de pyannote como la tabla que espera whisperx.assign_word_speakers (como en whisperx/diarize.py)."""
+    import pandas as pd  # pesado: solo en este proceso
+
+    tabla = pd.DataFrame(anotacion.itertracks(yield_label=True), columns=["segment", "label", "speaker"])
+    tabla["start"] = tabla["segment"].apply(lambda x: x.start)
+    tabla["end"] = tabla["segment"].apply(lambda x: x.end)
+    return tabla
 
 
 def main() -> None:
@@ -49,6 +59,7 @@ def main() -> None:
     import torch
     import whisperx
     from whisperx.alignment import DEFAULT_ALIGN_MODELS_HF, DEFAULT_ALIGN_MODELS_TORCH
+    from whisperx.audio import SAMPLE_RATE
     from whisperx.diarize import DiarizationPipeline
 
     def liberar() -> None:
@@ -76,12 +87,13 @@ def main() -> None:
 
         estado("separando_voces")
         diarizar = DiarizationPipeline(token=token, device="cuda")
-        voces = diarizar(audio, min_speakers=args.min_hablantes, max_speakers=args.max_hablantes)
-        res = whisperx.assign_word_speakers(voces, res)
+        # Se llama al modelo directamente para usar la salida sin solapes (una sola voz en cada instante), la que
+        # pyannote recomienda para casarla con texto; DiarizationPipeline solo devuelve la otra.
+        salida = diarizar.model({"waveform": torch.from_numpy(audio[None, :]), "sample_rate": SAMPLE_RATE},
+                                min_speakers=args.min_hablantes, max_speakers=args.max_hablantes)
+        res = whisperx.assign_word_speakers(tabla_voces(salida.exclusive_speaker_diarization), res)
 
-    segmentos = [{"inicio": round(float(s["start"]), 2), "fin": round(float(s["end"]), 2),
-                  "texto": s["text"].strip(), "hablante": s.get("speaker", "DESCONOCIDO")}
-                 for s in res["segments"] if s["text"].strip()]
+    segmentos = speakers.partir_por_voz(res["segments"])
     args.salida.write_text(json.dumps({"segmentos": segmentos}, ensure_ascii=False), encoding="utf-8")
 
 

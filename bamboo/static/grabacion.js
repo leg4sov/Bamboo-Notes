@@ -1,5 +1,5 @@
-// Vista de una grabación: reproductor, pestañas, saltar en el audio, seguir la transcripción, muestra de una voz y aviso de
-// cambios mientras se procesa.
+// Vista de una grabación: reproductor, pestañas, saltar en el audio y los silencios, seguir la transcripción, muestra de una
+// voz y aviso de cambios mientras se procesa.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -21,7 +21,8 @@ function mostrarPestana() {
   if (frase) {
     const plegado = frase.closest("details");
     if (plegado) plegado.open = true;
-    audio.currentTime = Number(frase.querySelector("[data-t]").dataset.t); // el play sigue desde ella
+    elegir(frase.querySelector("[data-t]"));
+    audio.currentTime = elegida[0]; // el play sigue desde ella
     frase.scrollIntoView({ block: "center" });
   } else if (activa === "transcripcion" && actual && !audio.paused) {
     actual.scrollIntoView({ block: "center" }); // al volver a la pestaña, directo a lo que suena
@@ -30,6 +31,7 @@ function mostrarPestana() {
 
 // --- Audio ------------------------------------------------------------------
 
+const POR_MUESTRA = 3; // speakers.MUESTRA_N_FRAGMENTOS
 let muestra = null; // la que está sonando: { boton, fragmentos: [[inicio, fin], ...], i }
 
 function saltar(segundo) {
@@ -42,13 +44,22 @@ function olvidarMuestra() {
   muestra = null;
 }
 
-// Reproduce los fragmentos más largos de una voz, uno detrás de otro.
+// Reproduce una tanda de fragmentos de una voz, uno detrás de otro.
 function reproducirMuestra(boton) {
   if (muestra && muestra.boton === boton) return audio.pause();
   olvidarMuestra();
-  muestra = { boton, fragmentos: JSON.parse(boton.dataset.fragmentos), i: 0 };
+  const desde = Number(boton.dataset.tanda ?? 0) * POR_MUESTRA;
+  muestra = { boton, fragmentos: JSON.parse(boton.dataset.fragmentos).slice(desde, desde + POR_MUESTRA), i: 0 };
   boton.textContent = "⏸ Parar";
   saltar(muestra.fragmentos[0][0]);
+}
+
+// "Otra muestra": pasa a la tanda siguiente (tras la última, la primera) y la reproduce. "▶ Muestra" repite esa.
+function otraMuestra(boton) {
+  const tandas = Math.ceil(JSON.parse(boton.dataset.fragmentos).length / POR_MUESTRA);
+  boton.dataset.tanda = (Number(boton.dataset.tanda ?? 0) + 1) % tandas;
+  olvidarMuestra(); // si ya estaba sonando, que no se tome como "parar"
+  reproducirMuestra(boton);
 }
 
 audio.addEventListener("timeupdate", () => {
@@ -132,6 +143,44 @@ const sinAnimacion = matchMedia("(prefers-reduced-motion: reduce)");
 let actual = null; // la frase que está sonando
 let abiertoAlSeguir = null; // intervención plegada que se ha abierto sola, para volver a cerrarla
 
+// --- Saltar silencios ----------------------------------------------------------
+// Un hueco es el rato sin frases entre una y la siguiente. Lo plegado como "Posible ruido" cuenta como hueco.
+// Se calcula antes de "seguir" y escucha antes, para que este ya vea la posición nueva.
+
+const HUECO_S = 1.5; // los más cortos son pausas normales al hablar
+const ANTES_S = 0.2; // para no comerse el principio de la frase siguiente
+const huecos = []; // [desde, adónde se salta]
+let hablado = 0; // hasta dónde llega lo dicho (las frases pueden solaparse)
+for (const f of frases) {
+  if (f.closest(".ruido")) continue;
+  const inicio = Number(f.dataset.t);
+  if (inicio - hablado >= HUECO_S) huecos.push([hablado, inicio - ANTES_S]);
+  hablado = Math.max(hablado, Number(f.dataset.fin));
+}
+
+let elegida = null; // [inicio, fin] de la frase pulsada a propósito: se oye entera aunque sea ruido
+function elegir(frase) { elegida = [Number(frase.dataset.t), Number(frase.dataset.fin)]; }
+
+const silencios = $("silencios");
+let saltando = true; // activado por defecto; se recuerda en este navegador
+try { saltando = localStorage.getItem("bamboo-silencios") !== "no"; } catch {}
+
+function pintarSilencios() { silencios?.setAttribute("aria-pressed", String(saltando)); }
+silencios?.addEventListener("click", () => {
+  saltando = !saltando;
+  try { localStorage.setItem("bamboo-silencios", saltando ? "si" : "no"); } catch {}
+  pintarSilencios();
+});
+pintarSilencios();
+
+audio.addEventListener("timeupdate", () => {
+  if (!saltando || muestra || audio.paused || audio.seeking) return; // la muestra de una voz manda sobre esto
+  const t = audio.currentTime;
+  if (elegida && t >= elegida[0] - 0.05 && t < elegida[1]) return;
+  const hueco = huecos.find(([desde, hasta]) => t >= desde && t < hasta - 0.1);
+  if (hueco) audio.currentTime = hueco[1];
+});
+
 function seEntera(elemento) {
   const caja = elemento.getBoundingClientRect();
   return caja.height > 0 && caja.top >= reproductor.offsetHeight && caja.bottom <= innerHeight;
@@ -139,7 +188,9 @@ function seEntera(elemento) {
 
 function seguir() {
   // La que suena es la última que ya ha empezado (0.05 s de margen por los redondeos al saltar).
-  const frase = frases.findLast((f) => Number(f.dataset.t) <= audio.currentTime + 0.05) ?? null;
+  // El ruido que sigue plegado no cuenta: no se abre solo.
+  const frase = frases.findLast((f) => Number(f.dataset.t) <= audio.currentTime + 0.05
+    && !f.closest("details.ruido:not([open])")) ?? null;
   if (frase === actual) return;
   // Solo se arrastra la pantalla si estabas viendo la frase anterior: si te has ido a leer otra parte, se respeta.
   const siguiendo = !actual || seEntera(actual);
@@ -194,12 +245,15 @@ document.addEventListener("click", (evento) => {
   const frase = evento.target.closest("[data-t]");
   if (frase) {
     olvidarMuestra();
+    elegir(frase);
     return saltar(Number(frase.dataset.t));
   }
   const cancelar = evento.target.closest("[data-cancelar]"); // al ser type="reset" ya recupera el texto
   if (cancelar) cancelar.closest("details").open = false;
   const boton = evento.target.closest("[data-fragmentos]");
   if (boton) reproducirMuestra(boton);
+  const otra = evento.target.closest("[data-otra]");
+  if (otra) otraMuestra(otra.parentElement.querySelector("[data-fragmentos]"));
 });
 
 // Al abrir el lápiz, el cursor va directo al texto. "toggle" no sube por la página: se escucha al bajar (true).

@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from bamboo import config
+from bamboo import config, speakers
 
 MIGRACIONES = Path(__file__).resolve().parent / "migraciones"
 
@@ -196,8 +196,21 @@ def guardar_transcripcion(grabacion_id: int, nuevos_hablantes: list[dict], nuevo
                 "INSERT INTO hablantes (grabacion_id, etiqueta, nombre, rol, color) VALUES (?, ?, ?, ?, ?)",
                 (grabacion_id, h["etiqueta"], h["nombre"], h["rol"], h["color"])).lastrowid
         con.executemany(
-            "INSERT INTO segmentos (grabacion_id, hablante_id, inicio_s, fin_s, texto) VALUES (?, ?, ?, ?, ?)",
-            [(grabacion_id, ids[s["hablante"]], s["inicio_s"], s["fin_s"], s["texto"]) for s in nuevos_segmentos])
+            "INSERT INTO segmentos (grabacion_id, hablante_id, inicio_s, fin_s, texto, dudosa) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [(grabacion_id, ids[s["hablante"]], s["inicio_s"], s["fin_s"], s["texto"], s.get("dudosa", 0))
+             for s in nuevos_segmentos])
+
+
+def borrar_transcripcion(con, grabacion_id: int) -> None:
+    """Frases y voces fuera, para volver a transcribir. Va dentro de la transacción de quien llama."""
+    con.execute("DELETE FROM segmentos WHERE grabacion_id = ?", (grabacion_id,))  # antes: apuntan a las voces
+    con.execute("DELETE FROM hablantes WHERE grabacion_id = ?", (grabacion_id,))
+
+
+def descartar_aviso(hablante_id: int) -> None:
+    with conectar() as con:
+        con.execute("UPDATE hablantes SET aviso_descartado = 1 WHERE id = ?", (hablante_id,))
 
 
 def hablante(id_: int) -> dict | None:
@@ -233,7 +246,8 @@ def unir_hablantes(origen: dict, destino_id: int) -> None:
         raise config.ErrorBamboo("No se puede unir un hablante consigo mismo.")
     with conectar() as con:
         _de_la_misma_grabacion(con, origen["grabacion_id"], destino_id)
-        con.execute("UPDATE segmentos SET hablante_id = ? WHERE hablante_id = ?", (destino_id, origen["id"]))
+        # Quien une dos voces responde de sus frases: dejan de ser dudosas.
+        con.execute("UPDATE segmentos SET hablante_id = ?, dudosa = 0 WHERE hablante_id = ?", (destino_id, origen["id"]))
         if origen["rol"] == "profesor":
             con.execute("UPDATE hablantes SET rol = 'profesor' WHERE id = ?", (destino_id,))
         con.execute("DELETE FROM hablantes WHERE id = ?", (origen["id"],))
@@ -242,9 +256,57 @@ def unir_hablantes(origen: dict, destino_id: int) -> None:
 def cambiar_hablante_segmento(seg: dict, hablante_id: int) -> None:
     with conectar() as con:
         _de_la_misma_grabacion(con, seg["grabacion_id"], hablante_id)
+        con.execute("UPDATE segmentos SET dudosa = 0 WHERE id = ? AND hablante_id != ?", (seg["id"], hablante_id))
         con.execute("UPDATE segmentos SET hablante_id = ? WHERE id = ?", (hablante_id, seg["id"]))
 
 
 def editar_texto(segmento_id: int, texto: str) -> None:
+    """Una frase corregida a mano deja de ser dudosa."""
     with conectar() as con:
-        con.execute("UPDATE segmentos SET texto = ? WHERE id = ?", (texto, segmento_id))
+        con.execute("UPDATE segmentos SET texto = ?, dudosa = 0 WHERE id = ? AND texto != ?",
+                    (texto, segmento_id, texto))
+
+
+# Una grabación nunca se queda sin frases: el procesado la tomaría por no transcrita y volvería a usar la GPU.
+SIN_FRASES = "La grabación se quedaría sin ninguna frase. Si no vale, bórrala entera."
+
+
+def _quitar_voces_vacias(con, grabacion_id: int) -> None:
+    con.execute("DELETE FROM hablantes WHERE grabacion_id = ? "
+                "AND id NOT IN (SELECT hablante_id FROM segmentos WHERE grabacion_id = ?)", (grabacion_id, grabacion_id))
+
+
+def _exigir_frases(con, grabacion_id: int) -> None:
+    """Al final de un borrado: si no queda nada, el error deshace la transacción entera."""
+    if not con.execute("SELECT 1 FROM segmentos WHERE grabacion_id = ? LIMIT 1", (grabacion_id,)).fetchone():
+        raise config.ErrorBamboo(SIN_FRASES)
+
+
+def borrar_segmento(seg: dict) -> None:
+    """La frase y, si era la única de su voz, también la voz."""
+    with conectar() as con:
+        con.execute("DELETE FROM segmentos WHERE id = ?", (seg["id"],))
+        _exigir_frases(con, seg["grabacion_id"])
+        _quitar_voces_vacias(con, seg["grabacion_id"])
+
+
+def borrar_hablante(h: dict) -> None:
+    """La voz con todas sus frases."""
+    with conectar() as con:
+        con.execute("DELETE FROM segmentos WHERE hablante_id = ?", (h["id"],))
+        _exigir_frases(con, h["grabacion_id"])
+        con.execute("DELETE FROM hablantes WHERE id = ?", (h["id"],))
+
+
+def quitar_ruido(con, grabacion_id: int) -> None:
+    """El filtro automático sobre una grabación ya transcrita. Va dentro de la transacción de quien llama."""
+    filas = [dict(f) for f in con.execute(
+        "SELECT s.id, s.texto, s.inicio_s, s.fin_s, h.etiqueta AS hablante FROM segmentos s "
+        "JOIN hablantes h ON h.id = s.hablante_id WHERE s.grabacion_id = ? ORDER BY s.inicio_s, s.id",
+        (grabacion_id,))]
+    quedan = {s["id"]: (s["dudosa"], s["fin_s"]) for s in speakers.limpiar_transcripcion(filas)}
+    con.executemany("DELETE FROM segmentos WHERE id = ?", [(f["id"],) for f in filas if f["id"] not in quedan])
+    con.executemany("UPDATE segmentos SET dudosa = ?, fin_s = ? WHERE id = ?",
+                    [(dudosa, fin, i) for i, (dudosa, fin) in quedan.items()])
+    _exigir_frases(con, grabacion_id)
+    _quitar_voces_vacias(con, grabacion_id)

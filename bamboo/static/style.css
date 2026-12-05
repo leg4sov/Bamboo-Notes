@@ -371,6 +371,12 @@ a.tarjeta:hover :is(.icono, .chip:not(.mal)) { background: var(--superficie); }
 .ritmo { background: none; color: var(--titulo); }
 .barra .ritmo { font-size: .85rem; font-weight: 650; font-variant-numeric: tabular-nums; } /* gana a "font: inherit" */
 .ritmo:hover { background: var(--suave); }
+.barra .silencios { grid-auto-flow: column; gap: .4rem; background: none; color: var(--texto-2); font-size: .85rem; font-weight: 650; }
+.barra .silencios:hover { background: var(--suave); }
+.barra .silencios[aria-pressed="true"] { background: var(--suave); color: var(--bambu-fuerte); }
+.silencios svg { width: 1.2rem; height: 1.2rem; }
+@media (max-width: 47.99rem) { .silencios span { display: none; } }
+@media (max-width: 30rem) { .barra { gap: .35rem; } #total { display: none; } } /* sitio para la barra; la duración ya sale arriba */
 .reloj { flex: none; color: var(--texto-2); font-size: .8rem; font-variant-numeric: tabular-nums; }
 /* La barra de posición: lo ya oído en verde (--hecho lo pone el JavaScript). WebKit y Firefox van por separado. */
 .barra input[type="range"] { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; min-height: 0; height: 1.75rem; padding: 0; border: 0; background: none; cursor: pointer; }
@@ -402,6 +408,7 @@ a.tarjeta:hover :is(.icono, .chip:not(.mal)) { background: var(--superficie); }
 .turno h3 { margin: 0 0 .2rem .5rem; color: var(--color); font-size: 1.05rem; }
 .turno h3 .secundario { font-size: .9rem; font-weight: 400; }
 .plegado { background: none; }
+.turno.ruido { --color: var(--texto-2); border-style: dashed; border-left: .35rem solid var(--borde); }
 .plegado > summary { display: flex; align-items: center; gap: .6rem; padding: .1rem .5rem; color: var(--texto-2); list-style: none; cursor: pointer; }
 .plegado > summary::-webkit-details-marker { display: none; }
 .plegado > summary::before { content: ""; flex: none; width: 1rem; height: 1rem; background: currentColor; -webkit-mask: var(--icono-flecha) center / contain no-repeat; mask: var(--icono-flecha) center / contain no-repeat; }
@@ -464,7 +471,8 @@ a.tarjeta:hover :is(.icono, .chip:not(.mal)) { background: var(--superficie); }
 .voz { scroll-margin-top: 6rem; margin-bottom: .8rem; padding: 1rem 1.1rem; border: 1px solid var(--borde); border-left: .35rem solid var(--color); border-radius: .75rem; background: var(--superficie); }
 .cabecera-voz { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: 0; }
 .cabecera-voz .quien { color: var(--color); font-size: 1.1rem; }
-.cabecera-voz .secundaria { margin-left: auto; }
+.muestra { display: flex; flex-wrap: wrap; gap: .5rem; }
+.cabecera-voz .muestra { margin-left: auto; }
 /* Rol: tres opciones a la vista; por dentro son radios. */
 .roles { display: inline-flex; gap: .15rem; padding: .2rem; border: 1px solid var(--borde); border-radius: .75rem; background: var(--fondo); }
 .roles label { position: relative; cursor: pointer; }

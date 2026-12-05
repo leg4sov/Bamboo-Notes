@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_controles.html" import muestra %}
 {% block titulo %}{{ g.titulo or "Clase" }}{% endblock %}
 {% block scripts %}<script src="/static/grabacion.js?v={{ VERSION }}" defer></script>{% endblock %}
 {% block contenido %}
@@ -19,6 +20,11 @@
       </form>
     </details>
     {% if g.nota_path %}<a class="secundaria" href="/grabacion/{{ g.id }}/nota.md" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M8 11l4 4 4-4M5 19h14"/></svg>Descargar .md</a>{% endif %}
+    {% if ruido %}
+    <form method="post" action="/grabacion/{{ g.id }}/limpiar" data-confirmar="Frases que se quitan por ser ruido seguro o repeticiones en bucle (no se pueden recuperar): {{ ruido.quitar }}. Frases que quedan plegadas como «Posible ruido»: {{ ruido.marcar }}. Después se rehace el resumen. ¿Seguir?">
+      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7 7v10M11 10v4M15 12h0M15 9.5l6 5M21 9.5l-6 5"/></svg>Quitar ruido</button>
+    </form>
+    {% endif %}
     {% if g.estado == "listo" %}
     <form method="post" action="/grabacion/{{ g.id }}/regenerar" data-confirmar="Se rehará el resumen con las voces y frases actuales{% if g.titulo_auto %} (y el título){% endif %}. ¿Seguir?">
       <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Regenerar resumen</button>
@@ -26,6 +32,11 @@
     {% else %}
     <form method="post" action="/grabacion/{{ g.id }}/reintentar">
       <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Reintentar</button>
+    </form>
+    {% endif %}
+    {% if turnos %}
+    <form method="post" action="/grabacion/{{ g.id }}/retranscribir" data-confirmar="Se volverá a transcribir desde el audio (varios minutos usando la GPU). Se pierden los nombres, roles y colores de las voces, las correcciones de texto y de hablante y los avisos descartados, y vuelven las frases que eliminaste. ¿Seguir?">
+      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/></svg>Volver a transcribir</button>
     </form>
     {% endif %}
     <form method="post" action="/grabacion/{{ g.id }}/borrar" data-confirmar="Se borrarán la grabación, su audio y su nota de Bamboo. No se puede deshacer.{% if g.vault_path %} La nota del vault se queda.{% endif %} ¿Borrar?">
@@ -64,6 +75,11 @@
     <span class="reloj" id="ahora">00:00</span>
     <input type="range" id="posicion" min="0" max="{{ g.duracion_s or 0 }}" step="any" value="0" aria-label="Posición en el audio">
     <span class="reloj" id="total">{{ (g.duracion_s or 0) | mmss }}</span>
+    {% if turnos %}
+    <button type="button" class="silencios" id="silencios" aria-pressed="true" aria-label="Saltar silencios" title="Saltar silencios">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6M11 6l6 6-6 6M20.5 5v14"/></svg><span>Saltar silencios</span>
+    </button>
+    {% endif %}
     <button type="button" class="ritmo" id="ritmo" title="Velocidad de reproducción">1×</button>
   </div>
   {% if voces and not en_marcha %}
@@ -99,15 +115,15 @@
   {% for t in turnos %}
   {% set voz = voces[t.hablante_id] %}
   {% if t.plegado %}
-  <details class="turno plegado c-{{ voz.tono }}">
-    <summary><span>{{ "Pregunta de alumno" if voz.rol == "alumno" else "Intervención" }} · <span class="quien">{{ voz.nombre }}</span></span><span class="tiempo">{{ t.inicio_s | mmss }}</span></summary>
+  <details class="turno plegado c-{{ voz.tono }}{% if t.dudosa %} ruido{% endif %}">
+    <summary><span>{{ "Posible ruido" if t.dudosa else "Pregunta de alumno" if voz.rol == "alumno" else "Intervención" }} · <span class="quien">{{ voz.nombre }}</span></span><span class="tiempo">{{ t.inicio_s | mmss }}</span></summary>
   {% else %}
   <article class="turno c-{{ voz.tono }}">
     <h3 class="quien">{{ voz.nombre }} <span class="secundario">({{ ROLES[voz.rol] }})</span></h3>
   {% endif %}
     {% for s in t.segmentos %}
     <div class="segmento" id="s{{ s.id }}">
-      <button type="button" class="frase" data-t="{{ s.inicio_s }}"><span class="tiempo">{{ s.inicio_s | mmss }}</span><span>{{ s.texto }}</span></button>
+      <button type="button" class="frase" data-t="{{ s.inicio_s }}" data-fin="{{ s.fin_s }}"><span class="tiempo">{{ s.inicio_s | mmss }}</span><span>{{ s.texto }}</span></button>
       {% if not en_marcha %}
       <details class="corregir">
         <summary aria-label="Corregir el texto de la frase de {{ s.inicio_s | mmss }}" title="Corregir texto"></summary>
@@ -116,6 +132,7 @@
           <div class="acciones">
             <button class="secundaria principal">Guardar</button>
             <button type="reset" class="secundaria" data-cancelar>Cancelar</button>
+            <button class="secundaria peligro" formaction="/segmento/{{ s.id }}/borrar" formnovalidate data-confirmar="Se eliminará esta frase. No se puede deshacer. ¿Eliminar?" aria-label="Eliminar la frase de {{ s.inicio_s | mmss }}" title="Eliminar la frase"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
             {% if voces | length > 1 %}
             <details class="desplegable a-la-derecha">
               <summary class="secundaria">
@@ -144,11 +161,14 @@
   {% for v in avisos %}
   <div class="sugerencia c-{{ v.tono }}">
     <p><strong>¿Es también el profesor?</strong> <span class="quien">{{ v.nombre }}</span> habla mucho ({{ v.tiempo | mmss }} en total).</p>
-    <button type="button" class="secundaria" data-fragmentos="{{ v.muestra | tojson }}">▶ Muestra</button>
+    {{ muestra(v) }}
     {% if not en_marcha %}
     <form method="post" action="/hablante/{{ v.id }}/unir" data-confirmar="Todo lo de «{{ v.nombre }}» pasará a «{{ profesor.nombre }}» y no se puede deshacer. ¿Unir?">
       <input type="hidden" name="destino_id" value="{{ profesor.id }}">
       <button class="secundaria">Sí, unir con {{ profesor.nombre }}</button>
+    </form>
+    <form method="post" action="/hablante/{{ v.id }}/descartar-aviso">
+      <button class="secundaria">No es el profesor</button>
     </form>
     {% endif %}
   </div>
@@ -169,7 +189,7 @@
       {% endif %}
       <strong class="quien">{{ v.nombre }}</strong>
       <span class="secundario">{{ ROLES[v.rol] }} · {{ v.tiempo | mmss }} hablando</span>
-      <button type="button" class="secundaria" data-fragmentos="{{ v.muestra | tojson }}"{% if not v.muestra %} disabled{% endif %}>▶ Muestra</button>
+      {{ muestra(v) }}
     </div>
     {% if not en_marcha %}
     <div class="en-linea">
@@ -187,6 +207,9 @@
             {% for otra in voces.values() if otra.id != v.id %}<button class="c-{{ otra.tono }}" name="destino_id" value="{{ otra.id }}"><span class="punto"></span><span>{{ otra.nombre }}</span></button>{% endfor %}
           </div>
         </details>
+      </form>
+      <form method="post" action="/hablante/{{ v.id }}/borrar" data-confirmar="Se borrará la voz «{{ v.nombre }}» con todas sus frases ({{ v.frases }}). No se puede deshacer. ¿Borrar?">
+        <button class="secundaria peligro"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Borrar voz</button>
       </form>
       {% endif %}
     </div>

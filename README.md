@@ -47,25 +47,35 @@ repitas en otro sitio y no abras puertos del router. Cambiar `BAMBOO_SECRET` cie
 - **Clases:** todas las grabaciones por meses. **Buscar:** texto en título, resumen y transcripción, con filtros
   de asignatura y fechas.
 - La barra lateral del PC va plegada (solo iconos); el asa de su borde la despliega.
-- **Reproductor** fijo arriba: play/pausa, barra para moverte y velocidad (1×, 1,25×, 1,5×, 2×). El volumen es el del
-  sistema.
+- **Reproductor** fijo arriba: play/pausa, barra para moverte, velocidad (1×, 1,25×, 1,5×, 2×) y **Saltar
+  silencios** (activado de serie; en el móvil, el botón ⏭): se salta los ratos de 1,5 s o más sin frases, incluido lo
+  marcado como ruido. Si pulsas una frase, se oye entera. El volumen es el del sistema.
 - **Transcripción:** cada voz de un color. Pulsa una frase para oírla desde ese segundo. Mientras suena, la frase
   actual se resalta y la pantalla la sigue (si te vas a leer otra parte, no te arrastra). Las intervenciones cortas
   (menos de 20 s) de quien no es el profesor salen plegadas; "Desplegar todo" las abre de golpe (p. ej. en una
   reunión).
-- **El lápiz** junto a cada frase: corrige el texto (sustituye al original, no se guarda copia) y lleva el botón
+- **Ruido:** lo que Whisper se inventa sobre el ruido ("Gracias por ver el video", "y y y", la misma frase corta
+  repetida 3 veces seguidas, o 4 aunque haya otras en medio) se quita solo al transcribir (un "Gracias." suelto de
+  una voz reconocida se respeta). Lo que no se sabe quién dijo sale plegado como **Posible ruido** y no va al resumen
+  ni a las notas; si lo corriges o le pones hablante, vuelve. En clases ya procesadas está el botón **Quitar ruido**
+  (rehace el resumen; lo quitado no se recupera).
+- **El lápiz** junto a cada frase: corrige el texto (sustituye al original, no se guarda copia), la **elimina**
+  (papelera) y lleva el botón
   "Cambiar hablante", un menú para decir quién habla **en esa frase** (solo en esa): al pulsar un nombre se guarda
   al momento, junto con el texto si lo has tocado.
-- **Hablantes:** "▶ Muestra" reproduce los 3 fragmentos más largos de una voz; ponle nombre y rol, o únela con otra
-  ("Unir con", no se puede deshacer). Al cambiar algo aparece arriba "Guardar cambios", que guarda todas las voces
-  a la vez (si sales sin guardar, el navegador avisa). Pulsando el puntito de color de una voz sale un menú pequeño para cambiarlo (9 colores);
+- **Hablantes:** "▶ Muestra" reproduce 3 fragmentos de una voz (los que más palabras distintas tienen); si son ruido o
+  no se reconoce, **Otra muestra** pone otros 3 (hasta 12, y vuelve a empezar). Ponle nombre y rol, o únela con otra
+  ("Unir con") o bórrala con todas sus frases ("Borrar voz"); ninguna de las dos se puede deshacer. Al cambiar algo
+  aparece arriba "Guardar cambios", que guarda todas las voces a la vez (si sales sin guardar, el navegador avisa). Pulsando el puntito de color de una voz sale un menú pequeño para cambiarlo (9 colores);
   si no se elige ninguno, el profesor va en verde.
-  Si una voz que no es el profesor habla mucho, sale el aviso "¿Es también el profesor?".
+  Si una voz que no es el profesor habla mucho, sale el aviso "¿Es también el profesor?"; con **No es el profesor**
+  no vuelve a salir para esa voz.
 - Cada cambio de voces o de texto rehace la nota `.md`. El resumen no cambia hasta que pulses **Regenerar resumen**.
 - Botones de cada clase: **Título**, **Descargar .md**, **Regenerar resumen** (o **Reintentar** si dio error) y
-  **Borrar** (pide confirmación; la nota del vault no se borra).
+  **Borrar** (pide confirmación; la nota del vault no se borra). **Volver a transcribir** rehace todo desde el audio
+  (usa la GPU) y pierde los nombres de voces y las correcciones; sirve para aplicar mejoras a clases ya subidas.
 - **Ajustes de una asignatura** (engranaje en Asignaturas o junto a su nombre): nombre, grupo (p. ej. ASIR),
-  color (verdes), idioma por defecto, vocabulario para Whisper y, para Obsidian, la carpeta del vault y las notas a
+  color (verdes), idioma por defecto, vocabulario (para Whisper y para que el resumen corrija esos términos) y, para Obsidian, la carpeta del vault y las notas a
   enlazar. El grupo tiene su propia página con la nota índice (p. ej. `ASIR`).
 - **Tema:** sol o luna, abajo en la barra lateral (hasta elegir, sigue al sistema). Ajustes generales: el engranaje
   de abajo (de momento vacío).
@@ -106,8 +116,8 @@ uv run python tests/test_web.py
 
 ## Estado
 
-Fase 4 (pulido, grupos, tema y Obsidian) construida. Siguiente: Fase 5 (escritorio y acceso remoto).
-Pendiente: probar con ~10 min de clase real y varias voces, y con catalán real.
+Fase 4.1 (filtro de ruido, borrar frases y voces, saltar silencios) construida. Siguiente: Fase 4.2 (comparar
+modelos con la GPU) y Fase 5 (escritorio y acceso remoto). Pendiente: probar con catalán real.
 
 Requisitos: `ffmpeg`, `uv`, Ollama (`sudo systemctl enable --now ollama`) y un token de lectura de Hugging Face
 con las condiciones de `pyannote/speaker-diarization-community-1` aceptadas.

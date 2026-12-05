@@ -15,7 +15,7 @@ from datetime import date
 from pathlib import Path
 
 from bamboo import config, db, notes
-from bamboo.speakers import agrupar_turnos, mmss
+from bamboo.speakers import agrupar_turnos, fiables, mmss
 
 # Las clases solo se guardan en el conocimiento del vault, hasta 3 niveles (04-Knowledge/ASIR/Redes).
 CARPETA_CLASES = "04-Knowledge"
@@ -229,7 +229,7 @@ def componer(g: dict, indice: dict) -> str:
     hablantes = {h["id"]: h for h in db.hablantes(g["id"])}
     turnos = [f"> **{hablantes[t['hablante_id']]['nombre']}** [{mmss(t['inicio_s'])}] "
               + _sin_enlaces(" ".join(s["texto"] for s in t["segmentos"]))
-              for t in agrupar_turnos(db.segmentos(g["id"]))]
+              for t in agrupar_turnos(fiables(db.segmentos(g["id"])))]
     etiquetas = dict.fromkeys(e for e in ("clase", _etiqueta(g["grupo"] or ""), _etiqueta(g["asignatura"])) if e)
     enlaces, _ = enlaces_de(g, indice)
     valores = {

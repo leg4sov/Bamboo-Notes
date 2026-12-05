@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from bamboo import config, db
-from bamboo.speakers import agrupar_turnos, mmss
+from bamboo.speakers import agrupar_turnos, fiables, mmss
 
 
 def nombre_seguro(texto: str) -> str:
@@ -28,7 +28,7 @@ def componer(g: dict, hablantes: dict, segmentos: list[dict]) -> str:
         lineas.append(f"- Duración: {mmss(g['duracion_s'])}")
     cuerpo = [f"**{hablantes[t['hablante_id']]['nombre']}** [{mmss(t['inicio_s'])}] "
               + " ".join(s["texto"] for s in t["segmentos"])
-              for t in agrupar_turnos(segmentos)]
+              for t in agrupar_turnos(fiables(segmentos))]
     return "\n\n".join(["\n".join(lineas), f"# {titulo}", g["resumen_md"] or "", "## Transcripción", *cuerpo]) + "\n"
 
 

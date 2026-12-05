@@ -16,7 +16,8 @@ window.elegirOpcion = (menu, valor) => {
 
 // Lo que no se puede deshacer (unir voces, borrar) pide confirmación: el texto va en data-confirmar.
 document.addEventListener("submit", (evento) => {
-  const texto = evento.target.dataset.confirmar;
+  // En el botón pulsado (la papelera de una frase comparte formulario con "Guardar") o en el formulario.
+  const texto = evento.submitter?.dataset.confirmar ?? evento.target.dataset.confirmar;
   if (!texto) return;
   const destino = evento.submitter?.textContent.trim() ?? ""; // el botón de la voz elegida
   if (!confirm(texto.replace("{destino}", () => destino))) evento.preventDefault();

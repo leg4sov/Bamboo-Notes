@@ -122,9 +122,12 @@ def quitar_secciones_vacias(md: str) -> str:
     return "".join(s for s in secciones if not vacia(s)).strip()
 
 
-def resumir(lineas: list[str]) -> str:
-    presupuesto = config.OLLAMA_NUM_CTX - RESERVA_SALIDA_TOKENS - len(_prompt("resumen")) // CARACTERES_POR_TOKEN
-    partes = [_generar(_prompt("resumen", transcripcion=trozo), "2m")
+def resumir(lineas: list[str], vocabulario: str = "") -> str:
+    """'vocabulario': términos de la asignatura, para que el modelo reconozca los que Whisper escribió mal."""
+    vocabulario = vocabulario.strip() or "(ninguno indicado)"
+    fijo = len(_prompt("resumen", vocabulario=vocabulario)) // CARACTERES_POR_TOKEN
+    presupuesto = config.OLLAMA_NUM_CTX - RESERVA_SALIDA_TOKENS - fijo
+    partes = [_generar(_prompt("resumen", vocabulario=vocabulario, transcripcion=trozo), "2m")
               for trozo in trocear(lineas, presupuesto)]
     while len(partes) > 1:
         grupos = trocear_partes(partes, presupuesto)
