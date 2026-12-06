@@ -5,6 +5,7 @@ import unicodedata
 from itertools import groupby
 
 from bamboo.config import MAX_TEXTO, PALETA
+from bamboo import i18n
 
 DESCONOCIDO = "DESCONOCIDO"
 PLEGAR_SI_TURNO_MENOS_DE_S = 20
@@ -211,10 +212,10 @@ def construir_hablantes(segmentos: list[dict]) -> list[dict]:
     etiquetas = sorted((e for e in tiempos if e != DESCONOCIDO), key=lambda e: -tiempos[e])
     hablantes = []
     for i, etiqueta in enumerate(etiquetas):
-        nombre, rol = ("Profesor", "profesor") if i == 0 else (f"Hablante {i + 1}", "alumno")
+        nombre, rol = (i18n.t("Profesor"), "profesor") if i == 0 else (i18n.t("Hablante {}", i + 1), "alumno")
         hablantes.append({"etiqueta": etiqueta, "nombre": nombre, "rol": rol})
     if DESCONOCIDO in tiempos:
-        hablantes.append({"etiqueta": DESCONOCIDO, "nombre": "Desconocido", "rol": "otro"})
+        hablantes.append({"etiqueta": DESCONOCIDO, "nombre": i18n.t("Desconocido"), "rol": "otro"})
     for i, h in enumerate(hablantes):
         h["color"] = PALETA[i % len(PALETA)]
     return hablantes

@@ -1,26 +1,26 @@
 {% extends "base.html" %}
-{% block titulo %}{{ materia.nombre if materia else grupo_elegido.nombre if grupo_elegido else "Clases" }}{% endblock %}
+{% block titulo %}{{ materia.nombre if materia else grupo_elegido.nombre if grupo_elegido else _("Clases") }}{% endblock %}
 {% block contenido %}
 <div class="encabezado con-accion">
   {% if materia %}
   <div class="titulo-con-icono">
     <h1><span class="punto c-{{ materia.color }}"></span> {{ materia.nombre }}</h1>
-    <a class="engranaje" href="/asignatura/{{ materia.id }}" aria-label="Ajustes de {{ materia.nombre }}" title="Ajustes de la asignatura">{% include "_icono_engranaje.svg" %}</a>
+    <a class="engranaje" href="/asignatura/{{ materia.id }}" aria-label="{{ _("Ajustes de {}", materia.nombre) }}" title="{{ _("Ajustes de la asignatura") }}">{% include "_icono_engranaje.svg" %}</a>
   </div>
   {% elif grupo_elegido %}
   <div class="titulo-con-icono">
     <h1>{{ grupo_elegido.nombre }}</h1>
-    <a class="engranaje" href="/grupo/{{ grupo_elegido.id }}" aria-label="Ajustes de {{ grupo_elegido.nombre }}" title="Ajustes del grupo">{% include "_icono_engranaje.svg" %}</a>
+    <a class="engranaje" href="/grupo/{{ grupo_elegido.id }}" aria-label="{{ _("Ajustes de {}", grupo_elegido.nombre) }}" title="{{ _("Ajustes del grupo") }}">{% include "_icono_engranaje.svg" %}</a>
   </div>
   {% else %}
-  <h1>Clases</h1>
+  <h1>{{ _("Clases") }}</h1>
   {% endif %}
   <a class="boton" href="/subir">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>Subir audio
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>{{ _("Subir audio") }}
   </a>
 </div>
-{% if materia or grupo_elegido %}<a class="volver" href="/asignaturas">← Asignaturas</a>{% endif %}
+{% if materia or grupo_elegido %}<a class="volver" href="/asignaturas">{{ _("← Asignaturas") }}</a>{% endif %}
 
-{% set vacio = "Esta asignatura aún no tiene clases." if materia else "Este grupo aún no tiene clases." if grupo_elegido else 'Todavía no hay clases. <a href="/subir">Sube la primera</a>.' %}
+{% set vacio = _("Esta asignatura aún no tiene clases.") if materia else _("Este grupo aún no tiene clases.") if grupo_elegido else _h('Todavía no hay clases. <a href="/subir">Sube la primera</a>.') %}
 {% include "_lista_clases.html" %}
 {% endblock %}

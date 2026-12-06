@@ -1,0 +1,5 @@
+Write a title for this class in English, between 3 and 7 words long. It must be a complete expression.
+Reply with the title only, on one line, with no quotes or final period.
+
+SUMMARY:
+{{resumenes}}

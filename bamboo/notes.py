@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from bamboo import config, db
+from bamboo import config, db, i18n
 from bamboo.speakers import agrupar_turnos, fiables, mmss
 
 
@@ -22,20 +22,23 @@ def ruta_nota(asignatura: str, fecha: str, titulo: str) -> Path:
 
 
 def componer(g: dict, hablantes: dict, segmentos: list[dict]) -> str:
-    titulo = g["titulo"] or "Sin título"
-    lineas = [f"- Asignatura: {g['asignatura']}", f"- Fecha: {g['fecha']}"]
-    if g["duracion_s"]:
-        lineas.append(f"- Duración: {mmss(g['duracion_s'])}")
     cuerpo = [f"**{hablantes[t['hablante_id']]['nombre']}** [{mmss(t['inicio_s'])}] "
               + " ".join(s["texto"] for s in t["segmentos"])
               for t in agrupar_turnos(fiables(segmentos))]
-    return "\n\n".join(["\n".join(lineas), f"# {titulo}", g["resumen_md"] or "", "## Transcripción", *cuerpo]) + "\n"
+    with i18n.como(g["resumen_idioma"]):  # el texto fijo va en el idioma del resumen de esa clase
+        titulo = g["titulo"] or i18n.t("Sin título")
+        lineas = [i18n.t("- Asignatura: {}", g["asignatura"]), i18n.t("- Fecha: {}", g["fecha"])]
+        if g["duracion_s"]:
+            lineas.append(i18n.t("- Duración: {}", mmss(g["duracion_s"])))
+        return "\n\n".join(["\n".join(lineas), f"# {titulo}", g["resumen_md"] or "", i18n.t("## Transcripción"),
+                            *cuerpo]) + "\n"
 
 
 def escribir(grabacion_id: int) -> Path:
     g = db.grabacion(grabacion_id)
     hablantes = {h["id"]: h for h in db.hablantes(grabacion_id)}
-    destino = ruta_nota(g["asignatura"], g["fecha"], g["titulo"] or "Sin título")
+    with i18n.como(g["resumen_idioma"]):
+        destino = ruta_nota(g["asignatura"], g["fecha"], g["titulo"] or i18n.t("Sin título"))
     anterior = config.DATA_DIR / g["nota_path"] if g["nota_path"] else None
     base, n = destino, 2
     while destino.exists() and destino != anterior:

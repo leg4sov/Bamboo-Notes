@@ -3,10 +3,12 @@
 uv run python tests/test_web.py        no usa la GPU: la cola está desactivada
 """
 
+import html
 import http.client
 from datetime import date
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -19,7 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import uvicorn  # noqa: E402
 
-from bamboo import config, db, gemini, notes, pipeline, speakers, web, worker  # noqa: E402
+from bamboo import config, db, gemini, i18n, notes, pipeline, speakers, web, worker  # noqa: E402
+from bamboo.traducciones import EN, IGUALES  # noqa: E402
 from test_logica import datos_temporales, error_http, google_falso, silencio  # noqa: E402
 
 CLAVE = "prueba-ñ-" + secrets.token_hex(4)  # inventada para la prueba; con ñ a propósito
@@ -270,6 +273,7 @@ def probar_panel(puerto, sesion):
     probar_aviso_y_retranscribir(ver, enviar)
     probar_gemini(puerto, sesion, ver, enviar)
     probar_fase4(puerto, sesion, ver, enviar)
+    probar_ingles(puerto, sesion, ver, enviar)
 
 
 def probar_fase41(ver, enviar):
@@ -493,6 +497,95 @@ def probar_gemini(puerto, sesion, ver, enviar):
     assert "gemini_clave_1" not in db.ajustes()
     assert vistas and not any(clave in texto for texto in vistas)
     assert enviar(f"/asignatura/{db.grabacion(id_)['asignatura_id']}/borrar")[0] == 303
+
+
+def _texto_visible(pagina: str, datos: list[str]) -> tuple[str, str]:
+    """(la página sin scripts ni estilos, solo el texto) sin los datos del usuario, que no se traducen."""
+    sin_scripts = re.sub(r"<(script|style)\b.*?</\1>", "", pagina, flags=re.S)
+    for d in sorted(datos, key=len, reverse=True):
+        sin_scripts = sin_scripts.replace(html.escape(d), "").replace(d, "")
+    # Rutas, clases y nombres de campo son código, no interfaz: solo quedan los textos y title, aria-label, placeholder...
+    sin_codigo = re.sub(r'\b(?:href|action|formaction|src|id|class|name|for|value|type|form|role|data-[a-z-]+)="[^"]*"', "",
+                        sin_scripts)
+    return sin_codigo, re.sub(r"<[^>]*>", " ", sin_scripts)
+
+
+def probar_ingles(puerto, sesion, ver, enviar):
+    """Interfaz en inglés: ningún texto de la interfaz queda en español, y al volver al español todo sigue igual."""
+    assert enviar("/ajustes/idioma", idioma="fr")[0] == 400 and "idioma" not in db.ajustes()
+    assert "Idioma de la interfaz" in ver("/ajustes")[2] and '<html lang="es"' in ver("/ajustes")[2]
+    assert enviar("/ajustes/idioma", idioma="en") == (303, "/ajustes?guardado=1") and db.ajustes()["idioma"] == "en"
+    assert enviar("/ajustes/idioma", idioma="fr") == (400, "Invalid language.")
+    # El idioma del resumen es otro ajuste, independiente del de la interfaz
+    assert enviar("/ajustes/idioma-resumen", idioma_resumen="fr")[0] == 400 and "idioma_resumen" not in db.ajustes()
+    assert 'name="idioma_resumen" value="es" checked' in ver("/ajustes")[2]
+    assert enviar("/ajustes/idioma-resumen", idioma_resumen="en") == (303, "/ajustes?guardado=1")
+    assert db.ajustes()["idioma_resumen"] == "en" and db.ajustes()["idioma"] == "en"
+    assert 'name="idioma_resumen" value="en" checked' in ver("/ajustes")[2] and "Summary language" in ver("/ajustes")[2]
+    assert enviar("/ajustes/idioma-resumen", idioma_resumen="es") == (303, "/ajustes?guardado=1")
+
+    id_ = pipeline.crear_grabacion(silencio(config.DATA_DIR / "en.wav"), "Networks", "2026-12-05", "DHCP basics", None,
+                                   mover=True)
+    db.guardar_transcripcion(id_, [{"etiqueta": "A", "nombre": "Teacher", "rol": "profesor", "color": "bambu"},
+                                   {"etiqueta": "B", "nombre": "Ana", "rol": "alumno", "color": "cielo"}],
+                             [{"hablante": "A", "inicio_s": 0, "fin_s": 5, "texto": "Today we talk about DHCP."},
+                              {"hablante": "B", "inicio_s": 5, "fin_s": 9, "texto": "Is it the same as DNS?"},
+                              {"hablante": "A", "inicio_s": 20, "fin_s": 21, "texto": "hmm", "dudosa": 1}])
+    db.actualizar_grabacion(id_, estado="listo", resumen_md="## Summary\nDHCP leases.", resumen_origen="ollama:m",
+                            resumen_aviso="clave principal: error 429 de Google: quota; clave de respaldo: no hay conexión con Google")
+    asignatura = db.grabacion(id_)["asignatura_id"]
+    assert enviar(f"/asignatura/{asignatura}", nombre="Networks", color="musgo", idioma="en", vocabulario="",
+                  grupo="nuevo", nuevo_grupo="Studies")[0] == 303
+    grupo = db.asignatura_por_id(asignatura)["grupo_id"]
+    # Lo que escribe el usuario no se traduce: se quita antes de buscar español
+    datos = [a["nombre"] for a in db.asignaturas()] + [g["nombre"] for g in db.grupos()] \
+        + [g["titulo"] for g in db.listar() if g["titulo"]] + [h["nombre"] for g in db.listar() for h in db.hablantes(g["id"])] \
+        + [s["texto"] for g in db.listar() for s in db.segmentos(g["id"])]
+    claves = [k for k, v in EN.items() if k != v and len(k) >= 5 and "{}" not in k and "<" not in k and k != "Español"]  # el selector de idioma lleva cada idioma con su nombre
+    paginas = ["/inicio", "/asignaturas", "/panel", f"/panel?asignatura={asignatura}", f"/panel?grupo={grupo}",
+               "/buscar", "/buscar?q=DHCP", "/buscar?q=zzz", "/subir", "/ajustes", f"/grabacion/{id_}",
+               f"/asignatura/{asignatura}", f"/grupo/{grupo}"]
+    for ruta in paginas:
+        estado, _, pagina = ver(ruta)
+        assert estado == 200 and '<html lang="en"' in pagina, ruta
+        con_atributos, texto = _texto_visible(pagina, datos)
+        for es in claves:
+            assert es not in con_atributos and html.escape(es) not in con_atributos, (ruta, es)
+        sin_selector = con_atributos.replace("Español", "")  # cada idioma, con su nombre
+        assert not re.search(r"[áéíóúñ¿¡]", sin_selector), (ruta, re.search(r".{30}[áéíóúñ¿¡].{30}", sin_selector))
+        assert not re.search(r"\b(para|una|los|las|del|sus|con|por|aún|todavía|clase|clases|asignatura)\b", texto), \
+            (ruta, re.search(r".{30}\b(para|una|los|las|del|sus|con|por|aún|todavía|clase|clases|asignatura)\b.{30}", texto))
+    login = pedir(puerto, "GET", "/login")[2]
+    assert '<html lang="en"' in login and "Log in" in login and "Contraseña" not in login
+    assert "Wrong password." in pedir(puerto, "POST", "/login", urlencode({"password": "mala"}),
+                                      {"Content-Type": "application/x-www-form-urlencoded"})[2]
+
+    # Cosas concretas
+    pagina = ver(f"/grabacion/{id_}")[2]
+    assert "Summary" in pagina and "Transcript" in pagina and "Speakers" in pagina and "Teacher" in pagina
+    assert '<div lang="es">' in pagina  # el resumen lleva el idioma en que se escribió
+    assert "It could not be corrected or summarized with Google (primary key: Google error 429: quota; backup key: no " \
+           "connection to Google); summary made locally." in pagina
+    assert ">Dic<" not in ver("/inicio")[2] and ">Dec<" in ver("/inicio")[2] and "5 Dec 2026" in ver("/panel")[2]
+    assert "December 2026" in ver("/panel")[2] and ">M</span>" in ver("/inicio")[2]
+    textos = json.loads(re.search(r'<script id="i18n" type="application/json">(.*?)</script>', ver("/subir")[2]).group(1))
+    assert textos["idioma"] == "en" and textos["meses"][11] == "December" and textos["dias"] == "MTWTFSS"
+    assert textos["textos"]["Hoy"] == "Today" and "Loading…" in ver("/subir")[2]
+    assert all(textos["textos"].get(c, c) != c or c in IGUALES for c in i18n.claves_js(config.RAIZ / "bamboo" / "static"))
+    # Errores guardados en la base y mensajes del servidor
+    db.actualizar_grabacion(id_, estado="error", error="No se ha detectado voz en el audio.")
+    assert "No speech was detected in the audio." in ver(f"/grabacion/{id_}")[2]
+    assert json.loads(ver(f"/api/grabacion/{id_}/estado")[2])["error"] == "No speech was detected in the audio."
+    assert json.loads(ver("/api/recientes")[2])[0]["error"] == "No speech was detected in the audio."
+    assert enviar(f"/grabacion/{id_}/titulo", titulo=" ") == (400, "The title cannot be empty.")
+    assert ver("/grabacion/999999")[2] == '{"detail":"That recording does not exist."}'
+    db.actualizar_grabacion(id_, estado="listo", error=None)
+
+    # De vuelta al español: todo como antes (el resto de pruebas lo comprueba)
+    assert enviar("/ajustes/idioma", idioma="es") == (303, "/ajustes?guardado=1")
+    pagina = ver("/ajustes?guardado=1")[2]
+    assert '<html lang="es"' in pagina and "Guardado." in pagina and "Idioma de la interfaz" in pagina
+    assert "Resumen" in ver(f"/grabacion/{id_}")[2] and "Teacher" in ver(f"/grabacion/{id_}")[2]  # el contenido no cambia
 
 
 def probar_fase4(puerto, sesion, ver, enviar):

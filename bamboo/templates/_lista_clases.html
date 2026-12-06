@@ -6,10 +6,10 @@
     <a class="tarjeta" href="/grabacion/{{ g.id }}">
       <span class="icono"></span>
       <span class="datos">
-        <strong>{{ g.titulo or "Clase sin título todavía" }}</strong>
+        <strong>{{ g.titulo or _("Clase sin título todavía") }}</strong>
         <span class="meta"><span class="punto c-{{ g.color }}"></span> {{ g.asignatura }} • {{ g.fecha | fecha }}</span>
         <span class="fila">
-          <span class="chip{% if g.estado == 'error' %} mal{% endif %}">{{ ESTADOS[g.estado] }}</span>
+          <span class="chip{% if g.estado == 'error' %} mal{% endif %}">{{ _(ESTADOS[g.estado]) }}</span>
           {% if g.duracion_s %}<span class="duracion">{{ g.duracion_s | duracion }}</span>{% endif %}
         </span>
       </span>

@@ -14,7 +14,7 @@ import re
 from datetime import date
 from pathlib import Path
 
-from bamboo import config, db, notes
+from bamboo import config, db, i18n, notes
 from bamboo.speakers import agrupar_turnos, fiables, mmss
 
 # Las clases solo se guardan en el conocimiento del vault, hasta 3 niveles (04-Knowledge/ASIR/Redes).
@@ -24,7 +24,8 @@ NO_CLASES = {"AI conversations"}  # chats guardados por el hook, no apuntes
 # Notas que no se ofrecen para enlazar: sistema, diario personal y esos chats.
 NO_ENLAZAR = {"00-Core", "06-Journal", *NO_CLASES}
 PLANTILLA_VAULT = "00-Core/Templates/Clase Template.md"  # si Oleg la crea, manda sobre la de Bamboo
-PLANTILLA_BAMBOO = Path(__file__).resolve().parent / "plantilla_clase.md"
+PLANTILLA_BAMBOO = {"es": Path(__file__).resolve().parent / "plantilla_clase.md",
+                    "en": Path(__file__).resolve().parent / "plantilla_clase.en.md"}  # según el idioma del resumen
 ROMPE_ENLACES = re.compile(r"[#^\[\]|]")  # en el nombre de una nota, estos caracteres rompen [[...]]
 
 
@@ -216,16 +217,21 @@ def enlaces_de(g: dict, indice: dict) -> tuple[list[str], list[str]]:
     anterior = db.clase_anterior(g)
     if anterior and (_raiz() / anterior["vault_path"]).is_file():
         try:
-            lineas.append(f"- Clase anterior: {enlace(_raiz() / anterior['vault_path'], indice)}")
+            lineas.append(i18n.t("- Clase anterior: {}", enlace(_raiz() / anterior["vault_path"], indice)))
         except config.ErrorBamboo as e:
             fallos.append(str(e))
     return lineas, fallos
 
 
 def componer(g: dict, indice: dict) -> str:
-    """La nota del vault: la plantilla de clase rellenada."""
+    """La nota del vault: la plantilla de clase rellenada, con el texto fijo en el idioma del resumen de la clase."""
+    with i18n.como(g["resumen_idioma"]):
+        return _componer(g, indice)
+
+
+def _componer(g: dict, indice: dict) -> str:
     plantilla_vault = _raiz() / PLANTILLA_VAULT
-    plantilla = (plantilla_vault if plantilla_vault.is_file() else PLANTILLA_BAMBOO).read_text(encoding="utf-8")
+    plantilla = (plantilla_vault if plantilla_vault.is_file() else PLANTILLA_BAMBOO[i18n.actual()]).read_text(encoding="utf-8")
     hablantes = {h["id"]: h for h in db.hablantes(g["id"])}
     turnos = [f"> **{hablantes[t['hablante_id']]['nombre']}** [{mmss(t['inicio_s'])}] "
               + _sin_enlaces(" ".join(s["texto"] for s in t["segmentos"]))
@@ -233,13 +239,13 @@ def componer(g: dict, indice: dict) -> str:
     etiquetas = dict.fromkeys(e for e in ("clase", _etiqueta(g["grupo"] or ""), _etiqueta(g["asignatura"])) if e)
     enlaces, _ = enlaces_de(g, indice)
     valores = {
-        "date": (g["creada_en"] or date.today().isoformat())[:10], "title": _campo(g["titulo"] or "Sin título"), "fecha": g["fecha"],
+        "date": (g["creada_en"] or date.today().isoformat())[:10], "title": _campo(g["titulo"] or i18n.t("Sin título")), "fecha": g["fecha"],
         "asignatura": _campo(g["asignatura"]), "grupo": _campo(g["grupo"] or ""),
         "idioma": g["idioma"], "duracion": mmss(g["duracion_s"] or 0), "modelo": _campo((g["resumen_origen"] or "").partition(":")[2] or config.OLLAMA_MODEL),
         "etiquetas": "\n".join(f"  - {e}" for e in etiquetas),
         "resumen": _sin_enlaces(g["resumen_md"] or "").strip(),
-        "enlaces": "\n".join(enlaces) or "- (ninguna)",
-        "transcripcion": "\n>\n".join(turnos) or "> (sin transcripción)",
+        "enlaces": "\n".join(enlaces) or i18n.t("- (ninguna)"),
+        "transcripcion": "\n>\n".join(turnos) or i18n.t("> (sin transcripción)"),
     }
     # Una sola pasada: lo que traiga un valor (p. ej. "{{title}}" dicho en clase) no se vuelve a sustituir.
     return re.sub(r"\{\{(\w+)\}\}", lambda m: valores.get(m.group(1), m.group(0)), plantilla)
@@ -273,7 +279,8 @@ def exportar(grabacion_id: int, nueva: bool = False) -> None:
             return  # editada, movida o borrada por Oleg: no se toca
         destino = _raiz() / g["vault_path"]
     else:
-        base = nombre_nota(f"{g['fecha']} - {g['titulo'] or 'Sin título'}")
+        with i18n.como(g["resumen_idioma"]):
+            base = nombre_nota(f"{g['fecha']} - {g['titulo'] or i18n.t('Sin título')}")
         nombre, n = base, 2
         while nombre.lower() in indice:  # único en todo el vault: así [[nombre]] nunca es ambiguo
             nombre, n = f"{base} ({n})", n + 1

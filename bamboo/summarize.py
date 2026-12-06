@@ -6,24 +6,27 @@ import re
 import urllib.error
 import urllib.request
 
-from bamboo import config, gemini
+from bamboo import config, gemini, i18n
 from bamboo.speakers import mmss
 
 CARACTERES_POR_TOKEN = 3  # a la baja (medido: ~4,2) para no pasarse nunca del contexto
 RESERVA_SALIDA_TOKENS = 2048
-CONECTORES = {"a", "con", "de", "del", "e", "el", "en", "la", "las", "los", "o", "para", "por", "un", "una", "y"}
+CONECTORES = {"es": {"a", "con", "de", "del", "e", "el", "en", "la", "las", "los", "o", "para", "por", "un", "una", "y"},
+              "en": {"a", "an", "and", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with"}}
 
 
-def _quien(h: dict) -> str:
-    rol = "PROFESOR" if h["rol"] == "profesor" else "[PREGUNTA DE ALUMNO]"
+def _quien(h: dict, idioma: str) -> str:
+    """Quién habla, en el idioma del prompt (que explica esas marcas)."""
+    with i18n.como(idioma):
+        rol = i18n.t("PROFESOR") if h["rol"] == "profesor" else i18n.t("[PREGUNTA DE ALUMNO]")
     return f"{rol} ({h['nombre']})"
 
 
-def lineas_de_turnos(turnos: list[dict], hablantes: dict) -> list[str]:
+def lineas_de_turnos(turnos: list[dict], hablantes: dict, idioma: str = "es") -> list[str]:
     lineas = []
     for t in turnos:
         texto = " ".join(s["texto"] for s in t["segmentos"])
-        lineas.append(f"[{mmss(t['inicio_s'])}] {_quien(hablantes[t['hablante_id']])}: {texto}")
+        lineas.append(f"[{mmss(t['inicio_s'])}] {_quien(hablantes[t['hablante_id']], idioma)}: {texto}")
     return lineas
 
 
@@ -84,9 +87,11 @@ def _generar(prompt: str, keep_alive) -> str:
     return texto
 
 
-def _prompt(nombre: str, **valores) -> str:
-    """Se lee del disco cada vez, para poder editar los prompts sin reiniciar nada."""
-    texto = (config.PROMPTS_DIR / f"{nombre}.txt").read_text(encoding="utf-8")
+def _prompt(nombre: str, idioma: str = "es", **valores) -> str:
+    """Se lee del disco cada vez, para poder editar los prompts sin reiniciar nada. El del español es 'nombre.txt'
+    y el del inglés 'nombre.en.txt': mismas reglas, escritas en el idioma en que se pide el resumen."""
+    sufijo = "" if idioma == "es" else f".{idioma}"
+    texto = (config.PROMPTS_DIR / f"{nombre}{sufijo}.txt").read_text(encoding="utf-8")
     for clave, v in valores.items():
         texto = texto.replace("{{" + clave + "}}", v)
     return texto
@@ -119,35 +124,38 @@ def quitar_secciones_vacias(md: str) -> str:
         # estricto a propósito: nunca debe comerse un aviso real que empiece por "No..."
         entre_parentesis = re.fullmatch(r"[*_]*\([^\n]*\)[*_.]*", seccion.partition("\n")[2].strip(" \n-"))
         return seccion.startswith("## ") and bool(
-            not cuerpo or entre_parentesis or re.fullmatch(r"(?i)no [^\n]*\btranscripción\b[^\n]*", cuerpo))
+            not cuerpo or entre_parentesis
+            or re.fullmatch(r"(?i)(no|nothing) [^\n]*\b(transcripción|transcript|transcription)\b[^\n]*", cuerpo))
     return "".join(s for s in secciones if not vacia(s)).strip()
 
 
-def _vocabulario(vocabulario: str) -> str:
-    return vocabulario.strip() or "(ninguno indicado)"
+def _vocabulario(vocabulario: str, idioma: str) -> str:
+    with i18n.como(idioma):
+        return vocabulario.strip() or i18n.t("(ninguno indicado)")
 
 
-def con_gemini(segmentos: list[dict], hablantes: dict, asignatura: str, vocabulario: str, ajustes: dict) -> dict:
+def con_gemini(segmentos: list[dict], hablantes: dict, asignatura: str, vocabulario: str, ajustes: dict,
+               idioma: str = "es") -> dict:
     """Corrección, título y resumen en una sola petición (gasta una del cupo). Frase a frase, con su id, para poder
     devolver cada corrección a su sitio. Las reglas del resumen son las mismas de prompts/resumen.txt."""
-    lineas = (f"#{s['id']} [{mmss(s['inicio_s'])}] {_quien(hablantes[s['hablante_id']])}: {s['texto']}"
+    lineas = (f"#{s['id']} [{mmss(s['inicio_s'])}] {_quien(hablantes[s['hablante_id']], idioma)}: {s['texto']}"
               for s in segmentos)
-    prompt = _prompt("gemini", asignatura=asignatura) + "\n" + _prompt(
-        "resumen", vocabulario=_vocabulario(vocabulario), transcripcion="\n".join(lineas))
+    prompt = _prompt("gemini", idioma, asignatura=asignatura) + "\n" + _prompt(
+        "resumen", idioma, vocabulario=_vocabulario(vocabulario, idioma), transcripcion="\n".join(lineas))
     r = gemini.generar(prompt, ajustes)
-    return {**r, "resumen": quitar_secciones_vacias(r["resumen"]), "titulo": limpiar_titulo(r["titulo"])}
+    return {**r, "resumen": quitar_secciones_vacias(r["resumen"]), "titulo": limpiar_titulo(r["titulo"], idioma)}
 
 
-def resumir(lineas: list[str], vocabulario: str = "") -> str:
+def resumir(lineas: list[str], vocabulario: str = "", idioma: str = "es") -> str:
     """'vocabulario': términos de la asignatura, para que el modelo reconozca los que Whisper escribió mal."""
-    vocabulario = _vocabulario(vocabulario)
-    fijo = len(_prompt("resumen", vocabulario=vocabulario)) // CARACTERES_POR_TOKEN
+    vocabulario = _vocabulario(vocabulario, idioma)
+    fijo = len(_prompt("resumen", idioma, vocabulario=vocabulario)) // CARACTERES_POR_TOKEN
     presupuesto = config.OLLAMA_NUM_CTX - RESERVA_SALIDA_TOKENS - fijo
-    partes = [_generar(_prompt("resumen", vocabulario=vocabulario, transcripcion=trozo), "2m")
+    partes = [_generar(_prompt("resumen", idioma, vocabulario=vocabulario, transcripcion=trozo), "2m")
               for trozo in trocear(lineas, presupuesto)]
     while len(partes) > 1:
         grupos = trocear_partes(partes, presupuesto)
-        partes = [_generar(_prompt("unir", resumenes="\n\n---\n\n".join(g)), "2m") if len(g) > 1
+        partes = [_generar(_prompt("unir", idioma, resumenes="\n\n---\n\n".join(g)), "2m") if len(g) > 1
                   else g[0] for g in grupos]
     return quitar_secciones_vacias(partes[0])
 
@@ -163,14 +171,14 @@ def trocear_partes(partes: list[str], presupuesto_tokens: int) -> list[list[str]
     return grupos
 
 
-def limpiar_titulo(texto: str) -> str:
+def limpiar_titulo(texto: str, idioma: str = "es") -> str:
     primera = next((l for l in texto.splitlines() if l.strip()), "")
     palabras = primera.strip().lstrip("# ").strip("\"'«»“”*. ").split()
     palabras = palabras[:8]
-    while len(palabras) > 1 and palabras[-1].lower() in CONECTORES:  # que el recorte no deje "... para"
+    while len(palabras) > 1 and palabras[-1].lower() in CONECTORES[idioma]:  # que el recorte no deje "... para"
         palabras.pop()
     return " ".join(palabras).rstrip(".,;:")
 
 
-def titulo(resumen_md: str) -> str:
-    return limpiar_titulo(_generar(_prompt("titulo", resumenes=resumen_md), 0))
+def titulo(resumen_md: str, idioma: str = "es") -> str:
+    return limpiar_titulo(_generar(_prompt("titulo", idioma, resumenes=resumen_md), 0), idioma)

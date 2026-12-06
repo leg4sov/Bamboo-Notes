@@ -1,45 +1,71 @@
 {% extends "base.html" %}
 {% from "_controles.html" import menu %}
-{% block titulo %}Ajustes{% endblock %}
+{% block titulo %}{{ _("Ajustes") }}{% endblock %}
 {% block contenido %}
 <div class="encabezado">
-  <h1>Ajustes</h1>
-  <p class="entradilla">Ajustes generales de Bamboo Notes.</p>
+  <h1>{{ _("Ajustes") }}</h1>
+  <p class="entradilla">{{ _("Ajustes generales de Bamboo Notes.") }}</p>
 </div>
-{% if error %}<p class="aviso mal" role="alert">{{ error }}</p>{% endif %}
-{% if mensaje %}<p class="aviso" role="status">{{ mensaje }}</p>{% endif %}
+{% if error %}<p class="aviso mal" role="alert">{{ _(error) }}</p>{% endif %}
+{% if mensaje %}<p class="aviso" role="status">{{ _(mensaje) }}</p>{% endif %}
+
+<form class="ajustes" method="post" action="/ajustes/idioma" data-auto>
+  <div class="bloques">
+    <section class="bloque pila">
+      <h2>{{ _("Idioma de la interfaz") }}</h2>
+      <div class="roles" role="radiogroup" aria-label="{{ _("Idioma de la interfaz") }}">
+        {% for codigo, nombre in idiomas_interfaz %}<label><input class="solo-lector" type="radio" name="idioma" value="{{ codigo }}"{% if codigo == idioma %} checked{% endif %}><span>{{ nombre }}</span></label>{% endfor %}
+      </div>
+      <p class="ayuda">{{ _("Solo cambia los textos de la web. Las transcripciones, los resúmenes ya hechos y las notas no se traducen.") }}</p>
+      <noscript><button class="secundaria principal">{{ _("Guardar") }}</button></noscript>
+    </section>
+  </div>
+</form>
+
+<form class="ajustes" method="post" action="/ajustes/idioma-resumen" data-auto>
+  <div class="bloques">
+    <section class="bloque pila">
+      <h2>{{ _("Idioma del resumen") }}</h2>
+      <div class="roles" role="radiogroup" aria-label="{{ _("Idioma del resumen") }}">
+        {% for codigo, nombre in idiomas_interfaz %}<label><input class="solo-lector" type="radio" name="idioma_resumen" value="{{ codigo }}"{% if codigo == idioma_resumen %} checked{% endif %}><span>{{ nombre }}</span></label>{% endfor %}
+      </div>
+      <p class="ayuda">{{ _("El idioma en que se escriben el título y el resumen de las clases nuevas o regeneradas, con Gemini o con Ollama. Las que ya están hechas no cambian.") }}</p>
+      <noscript><button class="secundaria principal">{{ _("Guardar") }}</button></noscript>
+    </section>
+  </div>
+</form>
 
 {# "Probar" y "Quitar" van en su propio formulario: así Enter en una clave guarda, no prueba. #}
 <form id="una-clave" method="post"></form>
 <form class="ajustes" method="post" action="/ajustes/gemini">
   <div class="bloques">
     <section class="bloque pila">
-      <h2>Resumen con Google Gemini</h2>
-      <p class="campo">Corregir y resumir con Gemini</p>
-      <div class="roles" role="radiogroup" aria-label="Corregir y resumir con Gemini">
-        {% for valor, texto in [("si", "Sí"), ("no", "No")] %}<label><input class="solo-lector" type="radio" name="usar" value="{{ valor }}"{% if (valor == "si") == activo %} checked{% endif %}><span>{{ texto }}</span></label>{% endfor %}
+      <h2>{{ _("Resumen con Google Gemini") }}</h2>
+      <p class="campo">{{ _("Corregir y resumir con Gemini") }}</p>
+      <div class="roles" role="radiogroup" aria-label="{{ _("Corregir y resumir con Gemini") }}">
+        {% for valor, texto in [("si", _("Sí")), ("no", _("No"))] %}<label><input class="solo-lector" type="radio" name="usar" value="{{ valor }}"{% if (valor == "si") == activo %} checked{% endif %}><span>{{ texto }}</span></label>{% endfor %}
       </div>
-      <p class="ayuda">Con «Sí», Gemini corrige las palabras mal transcritas y hace el resumen. Salen de este PC la transcripción (cada frase con su minuto y el nombre de quien habla), la asignatura y su vocabulario. El audio se queda aquí y la transcripción se sigue haciendo en el PC. Si Google falla, el resumen se hace con Ollama, sin corregir, y la clase lo avisa.</p>
+      <p class="ayuda">{{ _("Con «Sí», Gemini corrige las palabras mal transcritas y hace el resumen. Salen de este PC la transcripción (cada frase con su minuto y el nombre de quien habla), la asignatura y su vocabulario. El audio se queda aquí y la transcripción se sigue haciendo en el PC. Si Google falla, el resumen se hace con Ollama, sin corregir, y la clase lo avisa.") }}</p>
 
-      {% if not local %}<p class="aviso mal">Las claves solo se escriben desde el propio PC: abre http://localhost:8001/ajustes en él.</p>{% endif %}
+      {% if not local %}<p class="aviso mal">{{ _("Las claves solo se escriben desde el propio PC: abre http://localhost:8001/ajustes en él.") }}</p>{% endif %}
       {% for c in claves %}
-      <label class="campo" for="clave{{ c.n }}">Clave {{ c.nombre }}</label>
+      <label class="campo" for="clave{{ c.n }}">{{ _("Clave {}", c.nombre) }}</label>
       {% if c.guardada %}
       <div class="clave-guardada">
-        <span class="chip">Guardada</span>
-        <button class="secundaria" form="una-clave" formaction="/ajustes/gemini/probar" name="cual" value="{{ c.n }}" aria-label="Probar la clave {{ c.nombre }}">Probar</button>
-        <button class="secundaria peligro" form="una-clave" formaction="/ajustes/gemini/quitar" name="cual" value="{{ c.n }}" aria-label="Quitar la clave {{ c.nombre }}" data-confirmar="Se quitará la clave {{ c.nombre }}. ¿Quitar?">Quitar</button>
+        <span class="chip">{{ _("Guardada") }}</span>
+        <button class="secundaria" form="una-clave" formaction="/ajustes/gemini/probar" name="cual" value="{{ c.n }}" aria-label="{{ _("Probar la clave {}", c.nombre) }}">{{ _("Probar") }}</button>
+        <button class="secundaria peligro" form="una-clave" formaction="/ajustes/gemini/quitar" name="cual" value="{{ c.n }}" aria-label="{{ _("Quitar la clave {}", c.nombre) }}" data-confirmar="{{ _("Se quitará la clave {}. ¿Quitar?", c.nombre) }}">{{ _("Quitar") }}</button>
       </div>
       {% endif %}
-      {% if local %}<input id="clave{{ c.n }}" type="password" name="clave{{ c.n }}" value="" maxlength="500" autocomplete="new-password" spellcheck="false" placeholder="{{ 'Escribe otra para cambiarla' if c.guardada else 'Pega aquí la clave' }}">{% endif %}
+      {% if local %}<input id="clave{{ c.n }}" type="password" name="clave{{ c.n }}" value="" maxlength="500" autocomplete="new-password" spellcheck="false" placeholder="{{ _("Escribe otra para cambiarla") if c.guardada else _("Pega aquí la clave") }}">{% endif %}
       {% endfor %}
-      <p class="ayuda">Se crean en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. La de respaldo, mejor de <strong>otro proyecto</strong>: el cupo se cuenta por proyecto, no por clave. <a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener noreferrer">Ver tus límites</a>.</p>
+      <p class="ayuda">{{ _("Se crean en") }} <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">{{ _("Google AI Studio") }}</a>{{ _(". La de respaldo, mejor de") }} <strong>{{ _("otro proyecto") }}</strong>{{ _(": el cupo se cuenta por proyecto, no por clave.") }} <a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener noreferrer">{{ _("Ver tus límites") }}</a>.</p>
 
-      <p class="campo">Modelo</p>
-      {% if modelos %}{{ menu("modelo", modelos, modelo, "Modelo de Gemini") }}
-      {% else %}<p class="ayuda">La lista de modelos aparece cuando se comprueba una clave.</p>{% endif %}
+      <p class="campo">{{ _("Modelo") }}</p>
+      {% if modelos %}{{ menu("modelo", modelos, modelo, _("Modelo de Gemini")) }}
+      {% else %}<p class="ayuda">{{ _("La lista de modelos aparece cuando se comprueba una clave.") }}</p>{% endif %}
     </section>
   </div>
-  <button class="boton">Guardar cambios</button>
+  <button class="boton">{{ _("Guardar cambios") }}</button>
 </form>
 {% endblock %}

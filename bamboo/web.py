@@ -25,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from markdown_it import MarkdownIt
 from starlette.requests import ClientDisconnect
 
-from bamboo import config, db, gemini, notes, pipeline, speakers, vault, worker
+from bamboo import config, db, gemini, i18n, notes, pipeline, speakers, vault, worker
 
 AQUI = Path(__file__).resolve().parent
 COOKIE = "bamboo_sesion"
@@ -45,8 +45,6 @@ ESTADOS = {"en_cola": "En cola", "convirtiendo": "Convirtiendo", "transcribiendo
            "separando_voces": "Separando voces", "resumiendo": "Resumiendo", "listo": "Listo", "error": "Error"}
 # Con la grabación en marcha, el hilo de la cola está escribiendo sus datos y su nota: no se edita.
 EDITABLE = ("listo", "error")
-MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
-         "noviembre", "diciembre"]
 
 # El resumen lo escribe un modelo: sin HTML crudo (y markdown-it ya descarta enlaces 'javascript:') y sin
 # imágenes, que harían que el navegador pidiera cosas a internet.
@@ -55,7 +53,7 @@ _markdown = MarkdownIt("commonmark", {"html": False}).enable("table").disable("i
 
 def fecha_corta(iso: str) -> str:
     d = date.fromisoformat(iso)
-    return f"{d.day} {MESES[d.month - 1][:3]} {d.year}"
+    return f"{d.day} {i18n.mes(d.month, corto=True)} {d.year}"
 
 
 def duracion(segundos: float) -> str:
@@ -66,6 +64,20 @@ plantillas = Jinja2Templates(directory=AQUI / "templates")
 # ?v=... en el CSS y el JavaScript: cambia con cada versión de esos archivos, así el navegador no usa los de la caché.
 VERSION = str(int(max(f.stat().st_mtime for f in (AQUI / "static").iterdir())))
 plantillas.env.filters.update(fecha=fecha_corta, duracion=duracion, mmss=speakers.mmss)
+JS_CLAVES = i18n.claves_js(AQUI / "static")  # los textos que el JavaScript pide con t("...")
+
+
+def clases(n: int) -> str:
+    return i18n.t("{} clase", n) if n == 1 else i18n.t("{} clases", n)
+
+
+def _idiomas() -> list[tuple[str, str]]:
+    """Los idiomas de la transcripción con su nombre en el idioma de la interfaz."""
+    return [(codigo, i18n.t(nombre)) for codigo, nombre in config.IDIOMAS.items()]
+
+
+plantillas.env.globals.update(_=i18n.t, _h=i18n.html, IDIOMA=i18n.actual, clases=clases, inicial_dia=i18n.inicial_dia,
+                              textos_js=lambda: i18n.textos_js(JS_CLAVES))
 plantillas.env.globals.update(ESTADOS=ESTADOS, ROLES=ROLES, COLORES=COLORES, MAX_NOMBRE=MAX_NOMBRE,
                               MAX_TEXTO=MAX_TEXTO, VERDES=config.VERDES, TEMAS=TEMAS, COOKIE_TEMA=COOKIE_TEMA,
                               MAX_VOCABULARIO=MAX_VOCABULARIO, VERSION=VERSION)
@@ -102,9 +114,11 @@ async def exigir_sesion(request: Request, siguiente):
     """Todo pide sesión salvo lo de esta lista: una ruta nueva nace protegida."""
     ruta = request.url.path
     publica = ruta in ("/login", "/healthz") or ruta.startswith("/static/")
+    if not ruta.startswith("/static/"):
+        i18n.fijar(db.ajustes().get("idioma"))  # el idioma de la interfaz es un ajuste global
     if not publica and not _iguales(request.cookies.get(COOKIE, ""), _firma()):
         if ruta.startswith("/api/"):
-            return JSONResponse({"error": "Sesión caducada. Vuelve a entrar."}, status_code=401)
+            return JSONResponse({"error": i18n.t("Sesión caducada. Vuelve a entrar.")}, status_code=401)
         return RedirectResponse("/login", status_code=303)
     return await siguiente(request)
 
@@ -121,7 +135,12 @@ async def _leer_form(request: Request) -> dict[str, str]:
 
 @app.exception_handler(config.ErrorBamboo)
 def error_bamboo(request: Request, e: config.ErrorBamboo):
-    return PlainTextResponse(str(e), status_code=400)
+    return PlainTextResponse(i18n.t(str(e)), status_code=400)
+
+
+@app.exception_handler(HTTPException)
+def error_http(request: Request, e: HTTPException):
+    return JSONResponse({"detail": i18n.t(str(e.detail))}, status_code=e.status_code)
 
 
 def _pagina(request: Request, plantilla: str, seccion: str, **datos):
@@ -157,7 +176,7 @@ def actividad(fechas: list[str], ano: int) -> dict:
         semana, etiqueta = [], ""
         for _ in range(7):
             if dia.day == 1 and dia.year == ano:
-                etiqueta = MESES[dia.month - 1][:3]
+                etiqueta = i18n.mes(dia.month, corto=True)
             dentro = inicio <= dia <= fin
             n = por_dia.get(dia.isoformat(), 0) if dentro else 0
             semana.append({"fecha": dia.isoformat(), "n": n, "nivel": min(n, 4), "dentro": dentro,
@@ -195,7 +214,7 @@ async def entrar(request: Request):
     async with _freno_login:
         if not _iguales(form.get("password", ""), config.obligatorio("BAMBOO_PASSWORD")):
             await asyncio.sleep(1)
-            return plantillas.TemplateResponse(request, "login.html", {"error": "Contraseña incorrecta."},
+            return plantillas.TemplateResponse(request, "login.html", {"error": i18n.t("Contraseña incorrecta.")},
                                                status_code=401)
     respuesta = RedirectResponse("/inicio", status_code=303)
     respuesta.set_cookie(COOKIE, _firma(), max_age=DURACION_SESION_S, httponly=True, samesite="lax")
@@ -227,7 +246,7 @@ def elegir_tema(form: dict = Depends(_leer_form)):
 
 @app.get("/subir")
 def subir(request: Request):
-    return _pagina(request, "subir.html", "subir", idiomas=config.IDIOMAS, hoy=date.today().isoformat(),
+    return _pagina(request, "subir.html", "subir", idiomas=_idiomas(), hoy=date.today().isoformat(),
                    max_bytes=config.MAX_SUBIDA_BYTES,
                    idiomas_asignatura={a["nombre"]: a["idioma"] for a in db.asignaturas()})
 
@@ -254,7 +273,7 @@ def panel(request: Request, asignatura: str = "", grupo: str = ""):
 
 
 def _por_meses(clases: list[dict]) -> list:
-    return [(f"{MESES[int(mes[5:]) - 1].capitalize()} {mes[:4]}", list(del_mes))
+    return [(f"{i18n.mes(int(mes[5:])).capitalize()} {mes[:4]}", list(del_mes))
             for mes, del_mes in groupby(clases, key=lambda g: g["fecha"][:7])]
 
 
@@ -297,21 +316,41 @@ def _es_este_pc(request: Request) -> bool:
         return False
 
 
+@app.post("/ajustes/idioma")
+def guardar_idioma(form: dict = Depends(_leer_form)):
+    """El idioma de la interfaz. Vale para todos los aparatos, así que se puede cambiar desde cualquiera."""
+    if form.get("idioma") not in i18n.IDIOMAS:
+        raise config.ErrorBamboo("Idioma no válido.")
+    db.guardar_ajustes({"idioma": form["idioma"]})
+    return RedirectResponse("/ajustes?guardado=1", status_code=303)
+
+
+@app.post("/ajustes/idioma-resumen")
+def guardar_idioma_resumen(form: dict = Depends(_leer_form)):
+    """El idioma en que se escriben los resúmenes nuevos o regenerados. Los que ya existen no cambian."""
+    if form.get("idioma_resumen") not in i18n.IDIOMAS:
+        raise config.ErrorBamboo("Idioma no válido.")
+    db.guardar_ajustes({"idioma_resumen": form["idioma_resumen"]})
+    return RedirectResponse("/ajustes?guardado=1", status_code=303)
+
+
 def _pagina_ajustes(request: Request, mensaje: str = "", error: str = "", codigo: int = 200):
     """A la plantilla solo le llega si cada clave está guardada: la clave nunca vuelve al navegador."""
     a = db.ajustes()
     respuesta = _pagina(
         request, "ajustes.html", "ajustes", mensaje=mensaje, error=error, local=_es_este_pc(request),
+        idioma=i18n.actual(), idiomas_interfaz=list(i18n.IDIOMAS.items()),
+        idioma_resumen=a.get("idioma_resumen") if a.get("idioma_resumen") in i18n.IDIOMAS else "es",
         activo=bool(a.get("gemini_activo")), modelo=a.get("gemini_modelo", ""),
         modelos=[(m, m) for m in json.loads(a.get("gemini_modelos", "[]"))],
-        claves=[{"n": c[-1], "nombre": nombre, "guardada": c in a} for c, nombre in gemini.CLAVES.items()])
+        claves=[{"n": c[-1], "nombre": i18n.t(nombre), "guardada": c in a} for c, nombre in gemini.CLAVES.items()])
     respuesta.status_code = codigo
     return respuesta
 
 
 @app.get("/ajustes")
 def ajustes(request: Request, guardado: str = ""):
-    return _pagina_ajustes(request, mensaje="Guardado." if guardado else "")
+    return _pagina_ajustes(request, mensaje=i18n.t("Guardado.") if guardado else "")
 
 
 def _probar_clave(cual: str) -> str:
@@ -321,7 +360,7 @@ def _probar_clave(cual: str) -> str:
     elegido = a.get("gemini_modelo")
     db.guardar_ajustes({"gemini_modelos": json.dumps(nombres),
                         "gemini_modelo": elegido if elegido in nombres else gemini.modelo_por_defecto(nombres)})
-    return f"Clave {gemini.CLAVES[cual]} válida (esto no asegura que le quede cupo)."
+    return i18n.t("Clave {} válida (esto no asegura que le quede cupo).", i18n.t(gemini.CLAVES[cual]))
 
 
 def _cual(form: dict) -> str:
@@ -336,10 +375,10 @@ def guardar_gemini(request: Request, form: dict = Depends(_leer_form)):
     nuevas = {c: form.get(f"clave{c[-1]}", "").strip() for c in gemini.CLAVES}
     nuevas = {c: v for c, v in nuevas.items() if v}  # un campo vacío deja la que hubiera
     if nuevas and not _es_este_pc(request):
-        return _pagina_ajustes(request, error=SOLO_PC, codigo=403)
+        return _pagina_ajustes(request, error=i18n.t(SOLO_PC), codigo=403)
     # Solo caracteres que caben en una cabecera; el formato de las claves cambia, no se comprueba.
     if any(not re.fullmatch(r"[!-~]{1,500}", v) for v in nuevas.values()):
-        return _pagina_ajustes(request, error="La clave tiene espacios o caracteres raros: cópiala otra vez.",
+        return _pagina_ajustes(request, error=i18n.t("La clave tiene espacios o caracteres raros: cópiala otra vez."),
                                codigo=400)
     cambios = {"gemini_activo": "1" if form.get("usar") == "si" else "", **nuevas}
     if form.get("modelo") in json.loads(db.ajustes().get("gemini_modelos", "[]")):
@@ -352,8 +391,9 @@ def guardar_gemini(request: Request, form: dict = Depends(_leer_form)):
         try:
             mensajes.append(_probar_clave(cual))
         except gemini.Fallo as e:
-            fallos.append(f"Clave {gemini.CLAVES[cual]} guardada, pero no se ha podido comprobar: {e}.")
-    return _pagina_ajustes(request, mensaje=" ".join(["Guardado.", *mensajes]), error=" ".join(fallos))
+            fallos.append(i18n.t("Clave {} guardada, pero no se ha podido comprobar: {}.", i18n.t(gemini.CLAVES[cual]),
+                                 i18n.t(str(e))))
+    return _pagina_ajustes(request, mensaje=" ".join([i18n.t("Guardado."), *mensajes]), error=" ".join(fallos))
 
 
 @app.post("/ajustes/gemini/probar")
@@ -364,7 +404,8 @@ def probar_gemini(request: Request, form: dict = Depends(_leer_form)):
     try:
         return _pagina_ajustes(request, mensaje=_probar_clave(cual))
     except gemini.Fallo as e:
-        return _pagina_ajustes(request, error=f"La clave {gemini.CLAVES[cual]} no ha funcionado: {e}.")
+        return _pagina_ajustes(request, error=i18n.t("La clave {} no ha funcionado: {}.", i18n.t(gemini.CLAVES[cual]),
+                                                      i18n.t(str(e))))
 
 
 @app.post("/ajustes/gemini/quitar")
@@ -406,7 +447,7 @@ def ver_grabacion(request: Request, id_: int):
                    turnos=speakers.marcar_plegado(turnos, roles), profesor=profesor, avisos=avisos,
                    ruido=_ruido(segmentos, voces) if g["estado"] == "listo" else None,
                    resumen=_markdown.render(g["resumen_md"]) if g["resumen_md"] else "",
-                   idioma=config.IDIOMAS.get(g["idioma"], g["idioma"]), en_marcha=en_marcha,
+                   idioma=i18n.t(config.IDIOMAS.get(g["idioma"], g["idioma"])), en_marcha=en_marcha,
                    posicion=worker.posicion(id_), vault=_estado_vault(g),
                    gemini_activo="gemini_activo" in db.ajustes(),
                    corregidas=sum(bool(s["marca"]) for s in segmentos))
@@ -429,13 +470,14 @@ def _estado_vault(g: dict) -> dict:
     if codigo == "ok":  # abre la nota en Obsidian (en el PC)
         abrir = "obsidian://open?" + urlencode({"vault": config.VAULT_DIR.name, "file": g["vault_path"]},
                                                quote_via=quote)
-    return {"codigo": codigo, "texto": texto, "fallos": fallos, "abrir": abrir}
+    return {"codigo": codigo, "texto": i18n.t(texto), "fallos": [i18n.t(f) for f in fallos], "abrir": abrir}
 
 
 @app.get("/api/grabacion/{id_}/estado")
 def api_estado(id_: int):
     g = _grabacion(id_)
-    return {"estado": g["estado"], "error": g["error"], "posicion": worker.posicion(id_)}
+    return {"estado": g["estado"], "error": i18n.t(g["error"]) if g["error"] else g["error"],
+            "posicion": worker.posicion(id_)}
 
 
 @app.get("/audio/{id_}")
@@ -478,7 +520,7 @@ def _numero(texto: str) -> int:
 
 
 def _fallo(codigo: int, mensaje: str) -> JSONResponse:
-    return JSONResponse({"error": mensaje}, status_code=codigo)
+    return JSONResponse({"error": i18n.t(mensaje)}, status_code=codigo)
 
 
 @app.post("/api/subir")
@@ -532,7 +574,8 @@ async def api_subir(request: Request, ext: str = "", asignatura: str = "", nueva
 
 @app.get("/api/recientes")
 def api_recientes():
-    return [{**g, "idioma": config.IDIOMAS.get(g["idioma"], g["idioma"]), "posicion": worker.posicion(g["id"])}
+    return [{**g, "idioma": i18n.t(config.IDIOMAS.get(g["idioma"], g["idioma"])), "posicion": worker.posicion(g["id"]),
+             "error": i18n.t(g["error"]) if g["error"] else g["error"]}
             for g in db.recientes(5)]
 
 
@@ -753,19 +796,19 @@ def _selector_notas(enlaces: str) -> dict | None:
 
 def _pagina_asignatura(request: Request, a: dict, error: str = "", guardado: bool = False, codigo: int = 200):
     """Las opciones de los menús son pares (valor, texto)."""
-    opciones = {"grupo": [("", "Sin grupo"), *((str(gr["id"]), gr["nombre"]) for gr in db.grupos()),
-                          ("nuevo", "+ Grupo nuevo…")]}
+    opciones = {"grupo": [("", i18n.t("Sin grupo")), *((str(gr["id"]), gr["nombre"]) for gr in db.grupos()),
+                          ("nuevo", i18n.t("+ Grupo nuevo…"))]}
     if vault.activo():
         carpetas, padres = vault.carpetas(), vault.padres()
-        perdida = [(a["carpeta_vault"], f"{a['carpeta_vault']} (ya no está disponible)")] \
+        perdida = [(a["carpeta_vault"], i18n.t("{} (ya no está disponible)", a["carpeta_vault"]))] \
             if a["carpeta_vault"] and a["carpeta_vault"] not in carpetas else []
-        opciones["carpeta"] = [("", "No guardar en Obsidian"), *perdida,
-                               *((c, vault.etiqueta_carpeta(c)) for c in carpetas), ("nueva", "+ Carpeta nueva…")]
+        opciones["carpeta"] = [("", i18n.t("No guardar en Obsidian")), *perdida,
+                               *((c, vault.etiqueta_carpeta(c)) for c in carpetas), ("nueva", i18n.t("+ Carpeta nueva…"))]
         opciones["padre"] = [(c, vault.etiqueta_carpeta(c)) for c in padres]
         del_grupo = f"{vault.CARPETA_CLASES}/{a['grupo']}"  # la carpeta nueva va, si existe, en la de su grupo
         opciones["padre_defecto"] = del_grupo if del_grupo in padres else padres[0]
     respuesta = _pagina(request, "asignatura.html", "asignaturas", a=a, elegida=a["id"], opciones=opciones,
-                        selector=_selector_notas(a["enlaces"]), idiomas=config.IDIOMAS,
+                        selector=_selector_notas(a["enlaces"]), idiomas=_idiomas(),
                         total=len(db.listar(a["id"])), error=error, guardado=guardado)
     respuesta.status_code = codigo
     return respuesta

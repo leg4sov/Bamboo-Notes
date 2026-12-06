@@ -6,6 +6,13 @@
 (() => {
 "use strict";
 
+// Idioma de la interfaz: la página manda en un JSON (#i18n) el idioma, el calendario y los textos ya traducidos.
+// La función t con la clave en español devuelve el traducido (o él mismo) y rellena los {} con lo que se pase detrás.
+const I18N = { idioma: "es", meses: [], dias: "LMXJVSD", textos: {},
+  ...JSON.parse(document.getElementById("i18n")?.textContent ?? "{}") };
+window.I18N = I18N;
+window.t = (clave, ...datos) => datos.reduce((s, d) => s.replace("{}", () => d), I18N.textos[clave] ?? clave);
+
 // Para otros scripts: marca una opción de un menú propio y pone su etiqueta (sin abrirlo ni cerrarlo).
 window.elegirOpcion = (menu, valor) => {
   const radio = [...menu.querySelectorAll('input[type="radio"]')].find((r) => r.value === valor);
@@ -22,6 +29,9 @@ document.addEventListener("submit", (evento) => {
   const destino = evento.submitter?.textContent.trim() ?? ""; // el botón de la voz elegida
   if (!confirm(texto.replace("{destino}", () => destino))) evento.preventDefault();
 });
+
+// Los formularios con data-auto (idioma de la interfaz) se envían al elegir.
+document.addEventListener("change", (evento) => evento.target.closest("form[data-auto]")?.requestSubmit());
 
 // Cambio de tema sin recargar: se pinta al momento con una transición suave y la cookie se guarda aparte.
 document.addEventListener("submit", (evento) => {
@@ -42,7 +52,7 @@ const crear = (clase, texto) => Object.assign(document.createElement("span"), { 
 function pintarElegidas(notas) {
   const nombres = [...notas.querySelectorAll("input:checked")].map((i) => i.closest("label").dataset.titulo);
   notas.parentElement.querySelector("[data-elegidas]").replaceChildren(
-    ...(nombres.length ? nombres.map((n) => crear("chip", n)) : [crear("secundario", "Ninguna todavía.")]));
+    ...(nombres.length ? nombres.map((n) => crear("chip", n)) : [crear("secundario", t("Ninguna todavía."))]));
 }
 
 document.addEventListener("change", (evento) => {
@@ -80,8 +90,7 @@ document.addEventListener("click", (evento) => {
 });
 
 // --- Calendario --------------------------------------------------------------------------------
-const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
-  "noviembre", "diciembre"];
+const MESES = I18N.meses;
 const aIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const legible = (iso) => {
   const [a, m, d] = iso.split("-").map(Number);
@@ -98,29 +107,29 @@ function calendario(campo) {
   const caja = Object.assign(document.createElement("details"), { className: "menu calendario" });
   caja.dataset.menu = "";
   const resumen = document.createElement("summary");
-  resumen.setAttribute("aria-label", campo.getAttribute("aria-label") || "Fecha");
+  resumen.setAttribute("aria-label", campo.getAttribute("aria-label") || t("Fecha"));
   const etiqueta = document.createElement("span");
   resumen.append(etiqueta);
   const panel = Object.assign(document.createElement("div"), { className: "opciones" });
   const titulo = document.createElement("strong");
   const cabecera = Object.assign(document.createElement("div"), { className: "cabecera-mes" });
   cabecera.append(boton("‹", { mes: -1 }), titulo, boton("›", { mes: 1 }));
-  cabecera.firstChild.setAttribute("aria-label", "Mes anterior");
-  cabecera.lastChild.setAttribute("aria-label", "Mes siguiente");
+  cabecera.firstChild.setAttribute("aria-label", t("Mes anterior"));
+  cabecera.lastChild.setAttribute("aria-label", t("Mes siguiente"));
   const dias = Object.assign(document.createElement("div"), { className: "dias" });
   const pie = Object.assign(document.createElement("div"), { className: "pie-calendario" });
-  pie.append(boton("Hoy", { dia: aIso(new Date()) }));
-  if (!campo.required) pie.append(boton("Cualquier fecha", { dia: "" }));
+  pie.append(boton(t("Hoy"), { dia: aIso(new Date()) }));
+  if (!campo.required) pie.append(boton(t("Cualquier fecha"), { dia: "" }));
   panel.append(cabecera, dias, pie);
   caja.append(resumen, panel);
 
   const visto = campo.value ? new Date(`${campo.value}T00:00`) : new Date();
   visto.setDate(1);
   const pintar = () => {
-    etiqueta.textContent = campo.value ? legible(campo.value) : "Cualquier fecha";
+    etiqueta.textContent = campo.value ? legible(campo.value) : t("Cualquier fecha");
     titulo.textContent = `${MESES[visto.getMonth()]} ${visto.getFullYear()}`;
     const hoy = aIso(new Date());
-    const celdas = "LMXJVSD".split("").map((l) => Object.assign(document.createElement("span"), { textContent: l }));
+    const celdas = I18N.dias.split("").map((l) => Object.assign(document.createElement("span"), { textContent: l }));
     for (let i = 0; i < (visto.getDay() + 6) % 7; i++) celdas.push(document.createElement("span"));
     const dia = new Date(visto);
     while (dia.getMonth() === visto.getMonth()) {
@@ -162,7 +171,7 @@ const plegar = document.getElementById("plegar");
 function pintarPlegar() {
   const abierta = document.documentElement.classList.contains("lateral-abierta");
   plegar.setAttribute("aria-expanded", String(abierta));
-  plegar.setAttribute("aria-label", abierta ? "Plegar el menú" : "Desplegar el menú");
+  plegar.setAttribute("aria-label", abierta ? t("Plegar el menú") : t("Desplegar el menú"));
   plegar.title = plegar.getAttribute("aria-label");
 }
 if (plegar) {

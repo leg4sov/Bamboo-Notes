@@ -1,36 +1,36 @@
 {% extends "base.html" %}
 {% from "_controles.html" import menu %}
-{% block titulo %}Buscar{% endblock %}
+{% block titulo %}{{ _("Buscar") }}{% endblock %}
 {% block contenido %}
 <div class="encabezado">
-  <h1>Buscar</h1>
-  <p class="entradilla">En el título, el resumen y la transcripción de tus clases.</p>
+  <h1>{{ _("Buscar") }}</h1>
+  <p class="entradilla">{{ _("En el título, el resumen y la transcripción de tus clases.") }}</p>
 </div>
 
 <form class="buscador" method="get" action="/buscar">
   <div class="caja-busqueda">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-    <input type="search" name="q" value="{{ q }}" maxlength="100" placeholder="Palabra o frase (p. ej. DHCP, examen)" aria-label="Buscar">
+    <input type="search" name="q" value="{{ q }}" maxlength="100" placeholder="{{ _("Palabra o frase (p. ej. DHCP, examen)") }}" aria-label="{{ _("Buscar") }}">
   </div>
   <div class="filtros">
-    <div class="filtro"><p class="campo">Asignatura</p>
-      {% set ns = namespace(opciones=[("", "Todas")]) %}
+    <div class="filtro"><p class="campo">{{ _("Asignatura") }}</p>
+      {% set ns = namespace(opciones=[("", _("Todas"))]) %}
       {% for a in asignaturas %}{% set ns.opciones = ns.opciones + [(a.id | string, a.nombre)] %}{% endfor %}
-      {{ menu("asignatura", ns.opciones, elegida | string if elegida else "", "Asignatura") }}
+      {{ menu("asignatura", ns.opciones, elegida | string if elegida else "", _("Asignatura")) }}
     </div>
-    <div class="filtro"><p class="campo">Desde</p><input type="date" name="desde" value="{{ desde }}" aria-label="Desde" data-calendario></div>
-    <div class="filtro"><p class="campo">Hasta</p><input type="date" name="hasta" value="{{ hasta }}" aria-label="Hasta" data-calendario></div>
+    <div class="filtro"><p class="campo">{{ _("Desde") }}</p><input type="date" name="desde" value="{{ desde }}" aria-label="{{ _("Desde") }}" data-calendario></div>
+    <div class="filtro"><p class="campo">{{ _("Hasta") }}</p><input type="date" name="hasta" value="{{ hasta }}" aria-label="{{ _("Hasta") }}" data-calendario></div>
   </div>
   <div class="acciones">
-    <button class="boton">Buscar</button>
-    {% if buscado %}<a class="secundaria" href="/buscar">Limpiar</a>{% endif %}
+    <button class="boton">{{ _("Buscar") }}</button>
+    {% if buscado %}<a class="secundaria" href="/buscar">{{ _("Limpiar") }}</a>{% endif %}
   </div>
 </form>
 
 {% if buscado %}
-{% set vacio = "No hay clases que coincidan." %}
+{% set vacio = _("No hay clases que coincidan.") %}
 {% include "_lista_clases.html" %}
 {% else %}
-<p class="secundario ayuda-buscar">Escribe una palabra que se dijera en clase, como un concepto o una fecha de examen, o filtra por asignatura y fechas.</p>
+<p class="secundario ayuda-buscar">{{ _("Escribe una palabra que se dijera en clase, como un concepto o una fecha de examen, o filtra por asignatura y fechas.") }}</p>
 {% endif %}
 {% endblock %}

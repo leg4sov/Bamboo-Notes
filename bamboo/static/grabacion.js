@@ -40,7 +40,7 @@ function saltar(segundo) {
 }
 
 function olvidarMuestra() {
-  if (muestra) muestra.boton.textContent = "▶ Muestra";
+  if (muestra) muestra.boton.textContent = t("▶ Muestra");
   muestra = null;
 }
 
@@ -50,7 +50,7 @@ function reproducirMuestra(boton) {
   olvidarMuestra();
   const desde = Number(boton.dataset.tanda ?? 0) * POR_MUESTRA;
   muestra = { boton, fragmentos: JSON.parse(boton.dataset.fragmentos).slice(desde, desde + POR_MUESTRA), i: 0 };
-  boton.textContent = "⏸ Parar";
+  boton.textContent = t("⏸ Parar");
   saltar(muestra.fragmentos[0][0]);
 }
 
@@ -110,7 +110,7 @@ function pintarDuracion() { // hasta que el navegador la sabe, vale la que puso 
 
 function pintarBoton() {
   tocar.classList.toggle("en-marcha", !audio.paused);
-  tocar.setAttribute("aria-label", audio.paused ? "Reproducir" : "Pausar");
+  tocar.setAttribute("aria-label", audio.paused ? t("Reproducir") : t("Pausar"));
 }
 
 function fallar() {
@@ -123,7 +123,7 @@ posicion.addEventListener("input", () => { audio.currentTime = Number(posicion.v
 ritmo.addEventListener("click", () => {
   audio.playbackRate = VELOCIDADES[(VELOCIDADES.indexOf(audio.playbackRate) + 1) % VELOCIDADES.length];
 });
-audio.addEventListener("ratechange", () => { ritmo.textContent = `${String(audio.playbackRate).replace(".", ",")}×`; });
+audio.addEventListener("ratechange", () => { ritmo.textContent = `${I18N.idioma === "es" ? String(audio.playbackRate).replace(".", ",") : audio.playbackRate}×`; });
 // El botón mira el estado del audio, no el clic: también arranca al pulsar una frase o una muestra.
 audio.addEventListener("play", pintarBoton);
 audio.addEventListener("pause", pintarBoton);
@@ -221,7 +221,7 @@ const desplegar = $("desplegar");
 if (desplegar) {
   const plegados = [...document.querySelectorAll("details.plegado")];
   const todosAbiertos = () => plegados.every((p) => p.open);
-  const rotular = () => { desplegar.textContent = todosAbiertos() ? "Plegar todo" : "Desplegar todo"; };
+  const rotular = () => { desplegar.textContent = todosAbiertos() ? t("Plegar todo") : t("Desplegar todo"); };
   desplegar.addEventListener("click", () => {
     const abrir = !todosAbiertos();
     abiertoAlSeguir = null; // a partir de aquí mandas tú

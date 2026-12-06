@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% from "_controles.html" import muestra %}
-{% block titulo %}{{ g.titulo or "Clase" }}{% endblock %}
+{% block titulo %}{{ g.titulo or _("Clase") }}{% endblock %}
 {% block scripts %}<script src="/static/grabacion.js?v={{ VERSION }}" defer></script>{% endblock %}
 {% block contenido %}
 <div class="encabezado">
-  <a class="volver" href="/panel?asignatura={{ g.asignatura_id }}">← Clases de {{ g.asignatura }}</a>
-  <h1>{{ g.titulo or "Clase sin título todavía" }}</h1>
+  <a class="volver" href="/panel?asignatura={{ g.asignatura_id }}">{{ _("← Clases de {}", g.asignatura) }}</a>
+  <h1>{{ g.titulo or _("Clase sin título todavía") }}</h1>
   <p class="secundario">
     <span class="punto c-{{ g.color }}"></span> {{ g.asignatura }} • {{ g.fecha | fecha }}
     {% if g.duracion_s %}• {{ g.duracion_s | duracion }}{% endif %} • {{ idioma }}
@@ -13,45 +13,45 @@
   {% if not en_marcha %}
   <div class="acciones">
     <details class="desplegable">
-      <summary class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4"/></svg>Título</summary>
+      <summary class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4"/></svg>{{ _("Título") }}</summary>
       <form class="caja en-linea" method="post" action="/grabacion/{{ g.id }}/titulo">
-        <input name="titulo" value="{{ g.titulo or '' }}" maxlength="200" required aria-label="Título de la clase">
-        <button class="secundaria principal">Guardar</button>
+        <input name="titulo" value="{{ g.titulo or '' }}" maxlength="200" required aria-label="{{ _("Título de la clase") }}">
+        <button class="secundaria principal">{{ _("Guardar") }}</button>
       </form>
     </details>
-    {% if g.nota_path %}<a class="secundaria" href="/grabacion/{{ g.id }}/nota.md" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M8 11l4 4 4-4M5 19h14"/></svg>Descargar .md</a>{% endif %}
+    {% if g.nota_path %}<a class="secundaria" href="/grabacion/{{ g.id }}/nota.md" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M8 11l4 4 4-4M5 19h14"/></svg>{{ _("Descargar .md") }}</a>{% endif %}
     {% if ruido %}
-    <form method="post" action="/grabacion/{{ g.id }}/limpiar" data-confirmar="Frases que se quitan por ser ruido seguro o repeticiones en bucle (no se pueden recuperar): {{ ruido.quitar }}. Frases que quedan plegadas como «Posible ruido»: {{ ruido.marcar }}. Después se rehace el resumen. ¿Seguir?">
-      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7 7v10M11 10v4M15 12h0M15 9.5l6 5M21 9.5l-6 5"/></svg>Quitar ruido</button>
+    <form method="post" action="/grabacion/{{ g.id }}/limpiar" data-confirmar="{{ _("Frases que se quitan por ser ruido seguro o repeticiones en bucle (no se pueden recuperar): {}. Frases que quedan plegadas como «Posible ruido»: {}. Después se rehace el resumen. ¿Seguir?", ruido.quitar, ruido.marcar) }}">
+      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7 7v10M11 10v4M15 12h0M15 9.5l6 5M21 9.5l-6 5"/></svg>{{ _("Quitar ruido") }}</button>
     </form>
     {% endif %}
     {% if g.estado == "listo" %}
-    <form method="post" action="/grabacion/{{ g.id }}/regenerar" data-confirmar="Se rehará el resumen con las voces y frases actuales{% if g.titulo_auto %} (y el título){% endif %}.{% if gemini_activo %} Gemini corregirá además las palabras mal transcritas y arreglará algún cambio de voz: lo que hayas corregido a mano no lo toca, y cada frase puede volver al original.{% endif %} ¿Seguir?">
-      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Regenerar resumen</button>
+    <form method="post" action="/grabacion/{{ g.id }}/regenerar" data-confirmar="{{ _("Se rehará el resumen con las voces y frases actuales (y el título).") if g.titulo_auto else _("Se rehará el resumen con las voces y frases actuales.") }}{% if gemini_activo %} {{ _("Gemini corregirá además las palabras mal transcritas y arreglará algún cambio de voz: lo que hayas corregido a mano no lo toca, y cada frase puede volver al original.") }}{% endif %} {{ _("¿Seguir?") }}">
+      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Regenerar resumen") }}</button>
     </form>
     {% else %}
     <form method="post" action="/grabacion/{{ g.id }}/reintentar">
-      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Reintentar</button>
+      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Reintentar") }}</button>
     </form>
     {% endif %}
     {% if turnos %}
-    <form method="post" action="/grabacion/{{ g.id }}/retranscribir" data-confirmar="Se volverá a transcribir desde el audio (varios minutos usando la GPU). Se pierden los nombres, roles y colores de las voces, las correcciones de texto y de hablante y los avisos descartados, y vuelven las frases que eliminaste. ¿Seguir?">
-      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/></svg>Volver a transcribir</button>
+    <form method="post" action="/grabacion/{{ g.id }}/retranscribir" data-confirmar="{{ _("Se volverá a transcribir desde el audio (varios minutos usando la GPU). Se pierden los nombres, roles y colores de las voces, las correcciones de texto y de hablante y los avisos descartados, y vuelven las frases que eliminaste. ¿Seguir?") }}">
+      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/></svg>{{ _("Volver a transcribir") }}</button>
     </form>
     {% endif %}
-    <form method="post" action="/grabacion/{{ g.id }}/borrar" data-confirmar="Se borrarán la grabación, su audio y su nota de Bamboo. No se puede deshacer.{% if g.vault_path %} La nota del vault se queda.{% endif %} ¿Borrar?">
-      <button class="secundaria peligro"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Borrar</button>
+    <form method="post" action="/grabacion/{{ g.id }}/borrar" data-confirmar="{{ _("Se borrarán la grabación, su audio y su nota de Bamboo. No se puede deshacer.") }}{% if g.vault_path %} {{ _("La nota del vault se queda.") }}{% endif %} {{ _("¿Borrar?") }}">
+      <button class="secundaria peligro"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>{{ _("Borrar") }}</button>
     </form>
   </div>
   {% endif %}
   {% if vault.codigo != "sin_carpeta" and g.estado == "listo" %}
   <div class="vault vault-{{ vault.codigo }}">
-    <p><strong>Obsidian:</strong>
+    <p><strong>{{ _("Obsidian:") }}</strong>
       {% if vault.codigo == "ok" %}<a href="{{ vault.abrir }}">{{ vault.texto }}</a>{% else %}{{ vault.texto }}{% endif %}</p>
-    {% for f in vault.fallos %}<p class="ayuda">Enlace omitido: {{ f }}</p>{% endfor %}
+    {% for f in vault.fallos %}<p class="ayuda">{{ _("Enlace omitido: {}", f) }}</p>{% endfor %}
     {% if vault.codigo in ("pendiente", "falta", "editada") %}
     <form method="post" action="/grabacion/{{ g.id }}/vault">
-      <button class="secundaria">{{ "Guardar en el vault" if vault.codigo == "pendiente" else "Guardar como nota nueva" }}</button>
+      <button class="secundaria">{{ _("Guardar en el vault") if vault.codigo == "pendiente" else _("Guardar como nota nueva") }}</button>
     </form>
     {% endif %}
   </div>
@@ -60,96 +60,96 @@
 
 {% if en_marcha %}
 <p class="aviso espera" id="proceso" role="status" data-id="{{ g.id }}" data-estado="{{ g.estado }}" data-posicion="{{ posicion or '' }}">
-  {{- ESTADOS[g.estado] }}{% if posicion %} (posición {{ posicion }}){% endif %}. La página se actualiza sola.</p>
+  {{- _(ESTADOS[g.estado]) }}{% if posicion %} {{ _("(posición {})", posicion) }}{% endif %}{{ _(". La página se actualiza sola.") }}</p>
 {% elif g.estado == "error" %}
-<p class="aviso mal" role="alert">{{ g.error }}</p>
+<p class="aviso mal" role="alert">{{ _(g.error) }}</p>
 {% endif %}
 
 <div class="reproductor">
   <audio id="audio" controls preload="metadata" src="/audio/{{ g.id }}"></audio>
   <div class="barra" id="barra" hidden>
-    <button type="button" class="tocar" id="tocar" aria-label="Reproducir">
+    <button type="button" class="tocar" id="tocar" aria-label="{{ _("Reproducir") }}">
       <svg class="icono-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
       <svg class="icono-pausa" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>
     </button>
     <span class="reloj" id="ahora">00:00</span>
-    <input type="range" id="posicion" min="0" max="{{ g.duracion_s or 0 }}" step="any" value="0" aria-label="Posición en el audio">
+    <input type="range" id="posicion" min="0" max="{{ g.duracion_s or 0 }}" step="any" value="0" aria-label="{{ _("Posición en el audio") }}">
     <span class="reloj" id="total">{{ (g.duracion_s or 0) | mmss }}</span>
     {% if turnos %}
-    <button type="button" class="silencios" id="silencios" aria-pressed="true" aria-label="Saltar silencios" title="Saltar silencios">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6M11 6l6 6-6 6M20.5 5v14"/></svg><span>Saltar silencios</span>
+    <button type="button" class="silencios" id="silencios" aria-pressed="true" aria-label="{{ _("Saltar silencios") }}" title="{{ _("Saltar silencios") }}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6M11 6l6 6-6 6M20.5 5v14"/></svg><span>{{ _("Saltar silencios") }}</span>
     </button>
     {% endif %}
-    <button type="button" class="ritmo" id="ritmo" title="Velocidad de reproducción">1×</button>
+    <button type="button" class="ritmo" id="ritmo" title="{{ _("Velocidad de reproducción") }}">1×</button>
   </div>
   {% if voces and not en_marcha %}
   <div class="pendiente" id="pendiente" role="status" hidden>
-    <span>Cambios sin guardar</span>
-    <button type="reset" form="voces" class="secundaria">Descartar</button>
-    <button form="voces" class="secundaria principal">Guardar cambios</button>
+    <span>{{ _("Cambios sin guardar") }}</span>
+    <button type="reset" form="voces" class="secundaria">{{ _("Descartar") }}</button>
+    <button form="voces" class="secundaria principal">{{ _("Guardar cambios") }}</button>
   </div>
   {% endif %}
-  <p class="aviso mal" id="fallo-audio" role="alert" hidden>Este navegador no ha podido reproducir el audio.</p>
+  <p class="aviso mal" id="fallo-audio" role="alert" hidden>{{ _("Este navegador no ha podido reproducir el audio.") }}</p>
 </div>
 
-<nav class="pestanas" aria-label="Apartados de la clase">
-  <a href="#resumen" data-pestana="resumen">Resumen</a>
-  <a href="#transcripcion" data-pestana="transcripcion">Transcripción</a>
-  <a href="#hablantes" data-pestana="hablantes">Hablantes{% if avisos %} <span class="contador">{{ avisos | length }}</span>{% endif %}</a>
+<nav class="pestanas" aria-label="{{ _("Apartados de la clase") }}">
+  <a href="#resumen" data-pestana="resumen">{{ _("Resumen") }}</a>
+  <a href="#transcripcion" data-pestana="transcripcion">{{ _("Transcripción") }}</a>
+  <a href="#hablantes" data-pestana="hablantes">{{ _("Hablantes") }}{% if avisos %} <span class="contador">{{ avisos | length }}</span>{% endif %}</a>
 </nav>
 
 <section class="panel resumen" id="panel-resumen">
   {% if g.resumen_aviso and g.estado == "listo" %}
-  <div class="aviso mal" role="status">No se pudo corregir ni resumir con Google ({{ g.resumen_aviso }}); resumen hecho en local.</div>
+  <div class="aviso mal" role="status">{{ _("No se pudo corregir ni resumir con Google ({}); resumen hecho en local.", _(g.resumen_aviso)) }}</div>
   {% if gemini_activo %}
   <form method="post" action="/grabacion/{{ g.id }}/regenerar">
-    <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Reintentar con Google</button>
+    <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Reintentar con Google") }}</button>
   </form>
   {% endif %}
   {% endif %}
-  {% if resumen and g.resumen_origen %}<p class="ayuda">Resumen hecho {{ "con Google Gemini" if g.resumen_origen.startswith("gemini:") else "en este PC con Ollama" }} ({{ g.resumen_origen.partition(":")[2] }}).{% if corregidas %} Gemini cambió {{ corregidas }} {{ "frase" if corregidas == 1 else "frases" }} (texto o voz): llevan un punto en la transcripción.{% endif %}</p>{% endif %}
-  {% if resumen %}{{ resumen | safe }}{% else %}<p class="secundario">Todavía no hay resumen.</p>{% endif %}
+  {% if resumen and g.resumen_origen %}<p class="ayuda">{{ _("Resumen hecho con Google Gemini ({}).", g.resumen_origen.partition(":")[2]) if g.resumen_origen.startswith("gemini:") else _("Resumen hecho en este PC con Ollama ({}).", g.resumen_origen.partition(":")[2]) }}{% if corregidas %} {{ _("Gemini cambió 1 frase (texto o voz): lleva un punto en la transcripción.") if corregidas == 1 else _("Gemini cambió {} frases (texto o voz): llevan un punto en la transcripción.", corregidas) }}{% endif %}</p>{% endif %}
+  {% if resumen %}<div lang="{{ g.resumen_idioma }}">{{ resumen | safe }}</div>{% else %}<p class="secundario">{{ _("Todavía no hay resumen.") }}</p>{% endif %}
 </section>
 
 <section class="panel" id="panel-transcripcion">
   {% if turnos %}
   <p class="barra-edicion">
-    <span class="secundario">Pulsa una frase para oírla.{% if not en_marcha %} El lápiz la corrige o cambia quién habla.{% endif %}</span>
-    {% if turnos | selectattr("plegado") | list %}<button type="button" class="secundaria" id="desplegar">Desplegar todo</button>{% endif %}
+    <span class="secundario">{{ _("Pulsa una frase para oírla.") }}{% if not en_marcha %} {{ _("El lápiz la corrige o cambia quién habla.") }}{% endif %}</span>
+    {% if turnos | selectattr("plegado") | list %}<button type="button" class="secundaria" id="desplegar">{{ _("Desplegar todo") }}</button>{% endif %}
   </p>
   {% else %}
-  <p class="secundario">Todavía no hay transcripción.</p>
+  <p class="secundario">{{ _("Todavía no hay transcripción.") }}</p>
   {% endif %}
 
   {% for t in turnos %}
   {% set voz = voces[t.hablante_id] %}
   {% if t.plegado %}
   <details class="turno plegado c-{{ voz.tono }}{% if t.dudosa %} ruido{% endif %}">
-    <summary><span>{{ "Posible ruido" if t.dudosa else "Pregunta de alumno" if voz.rol == "alumno" else "Intervención" }} · <span class="quien">{{ voz.nombre }}</span></span><span class="tiempo">{{ t.inicio_s | mmss }}</span></summary>
+    <summary><span>{{ _("Posible ruido") if t.dudosa else _("Pregunta de alumno") if voz.rol == "alumno" else _("Intervención") }} · <span class="quien">{{ voz.nombre }}</span></span><span class="tiempo">{{ t.inicio_s | mmss }}</span></summary>
   {% else %}
   <article class="turno c-{{ voz.tono }}">
-    <h3 class="quien">{{ voz.nombre }} <span class="secundario">({{ ROLES[voz.rol] }})</span></h3>
+    <h3 class="quien">{{ voz.nombre }} <span class="secundario">({{ _(ROLES[voz.rol]) }})</span></h3>
   {% endif %}
     {% for s in t.segmentos %}
     <div class="segmento" id="s{{ s.id }}">
-      <button type="button" class="frase" data-t="{{ s.inicio_s }}" data-fin="{{ s.fin_s }}"><span class="tiempo">{{ s.inicio_s | mmss }}</span><span>{{ s.texto }}{% if s.marca %}<span class="corregida" title="{{ s.marca }}"><span class="solo-lector">(cambiada por Gemini)</span></span>{% endif %}</span></button>
+      <button type="button" class="frase" data-t="{{ s.inicio_s }}" data-fin="{{ s.fin_s }}"><span class="tiempo">{{ s.inicio_s | mmss }}</span><span>{{ s.texto }}{% if s.marca %}<span class="corregida" title="{{ s.marca }}"><span class="solo-lector">{{ _("(cambiada por Gemini)") }}</span></span>{% endif %}</span></button>
       {% if not en_marcha %}
       <details class="corregir">
-        <summary aria-label="Corregir el texto de la frase de {{ s.inicio_s | mmss }}" title="Corregir texto"></summary>
+        <summary aria-label="{{ _("Corregir el texto de la frase de {}", s.inicio_s | mmss) }}" title="{{ _("Corregir texto") }}"></summary>
         <form method="post" action="/segmento/{{ s.id }}">
-          <textarea name="texto" rows="3" maxlength="{{ MAX_TEXTO }}" required aria-label="Texto de la frase">{{ s.texto }}</textarea>
-          {% if s.texto_original %}<p class="ayuda">Original: «{{ s.texto_original }}»</p>{% endif %}{% if s.voz_original %}<p class="ayuda">Voz original: {{ s.voz_original }}</p>{% endif %}
+          <textarea name="texto" rows="3" maxlength="{{ MAX_TEXTO }}" required aria-label="{{ _("Texto de la frase") }}">{{ s.texto }}</textarea>
+          {% if s.texto_original %}<p class="ayuda">{{ _("Original: «{}»", s.texto_original) }}</p>{% endif %}{% if s.voz_original %}<p class="ayuda">{{ _("Voz original: {}", s.voz_original) }}</p>{% endif %}
           <div class="acciones">
-            <button class="secundaria principal">Guardar</button>
-            <button type="reset" class="secundaria" data-cancelar>Cancelar</button>
-            {% if s.texto_original or s.voz_original %}<button class="secundaria" formaction="/segmento/{{ s.id }}/original" formnovalidate><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></svg>Volver al original</button>{% endif %}
-            <button class="secundaria peligro" formaction="/segmento/{{ s.id }}/borrar" formnovalidate data-confirmar="Se eliminará esta frase. No se puede deshacer. ¿Eliminar?" aria-label="Eliminar la frase de {{ s.inicio_s | mmss }}" title="Eliminar la frase"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+            <button class="secundaria principal">{{ _("Guardar") }}</button>
+            <button type="reset" class="secundaria" data-cancelar>{{ _("Cancelar") }}</button>
+            {% if s.texto_original or s.voz_original %}<button class="secundaria" formaction="/segmento/{{ s.id }}/original" formnovalidate><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></svg>{{ _("Volver al original") }}</button>{% endif %}
+            <button class="secundaria peligro" formaction="/segmento/{{ s.id }}/borrar" formnovalidate data-confirmar="{{ _("Se eliminará esta frase. No se puede deshacer. ¿Eliminar?") }}" aria-label="{{ _("Eliminar la frase de {}", s.inicio_s | mmss) }}" title="{{ _("Eliminar la frase") }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
             {% if voces | length > 1 %}
             <details class="desplegable a-la-derecha">
               <summary class="secundaria">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 4.8a3.5 3.5 0 0 1 0 6.4M17.5 14.6A6 6 0 0 1 21 20"/></svg>Cambiar hablante
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 4.8a3.5 3.5 0 0 1 0 6.4M17.5 14.6A6 6 0 0 1 21 20"/></svg>{{ _("Cambiar hablante") }}
               </summary>
-              <div class="voces" role="group" aria-label="Quién dice la frase de {{ s.inicio_s | mmss }}">
+              <div class="voces" role="group" aria-label="{{ _("Quién dice la frase de {}", s.inicio_s | mmss) }}">
                 {% for v in voces.values() %}
                 <button class="c-{{ v.tono }}" name="hablante_id" value="{{ v.id }}"{% if v.id == s.hablante_id %} aria-current="true"{% endif %}><span class="punto"></span><span>{{ v.nombre }}</span></button>
                 {% endfor %}
@@ -167,19 +167,19 @@
 </section>
 
 <section class="panel" id="panel-hablantes">
-  {% if not voces %}<p class="secundario">Todavía no se han separado las voces.</p>{% endif %}
+  {% if not voces %}<p class="secundario">{{ _("Todavía no se han separado las voces.") }}</p>{% endif %}
 
   {% for v in avisos %}
   <div class="sugerencia c-{{ v.tono }}">
-    <p><strong>¿Es también el profesor?</strong> <span class="quien">{{ v.nombre }}</span> habla mucho ({{ v.tiempo | mmss }} en total).</p>
+    <p><strong>{{ _("¿Es también el profesor?") }}</strong> <span class="quien">{{ v.nombre }}</span> {{ _("habla mucho ({} en total).", v.tiempo | mmss) }}</p>
     {{ muestra(v) }}
     {% if not en_marcha %}
-    <form method="post" action="/hablante/{{ v.id }}/unir" data-confirmar="Todo lo de «{{ v.nombre }}» pasará a «{{ profesor.nombre }}» y no se puede deshacer. ¿Unir?">
+    <form method="post" action="/hablante/{{ v.id }}/unir" data-confirmar="{{ _("Todo lo de «{}» pasará a «{}» y no se puede deshacer. ¿Unir?", v.nombre, profesor.nombre) }}">
       <input type="hidden" name="destino_id" value="{{ profesor.id }}">
-      <button class="secundaria">Sí, unir con {{ profesor.nombre }}</button>
+      <button class="secundaria">{{ _("Sí, unir con {}", profesor.nombre) }}</button>
     </form>
     <form method="post" action="/hablante/{{ v.id }}/descartar-aviso">
-      <button class="secundaria">No es el profesor</button>
+      <button class="secundaria">{{ _("No es el profesor") }}</button>
     </form>
     {% endif %}
   </div>
@@ -192,35 +192,35 @@
     <div class="cabecera-voz">
       {% if en_marcha %}<span class="punto"></span>{% else %}
       <details class="paleta">
-        <summary aria-label="Cambiar el color de {{ v.nombre }}" title="Cambiar color"><span class="punto"></span></summary>
+        <summary aria-label="{{ _("Cambiar el color de {}", v.nombre) }}" title="{{ _("Cambiar color") }}"><span class="punto"></span></summary>
         <div>
-          {% for codigo, nombre in COLORES.items() if codigo != v.tono %}<button class="c-{{ codigo }}" form="voces" name="color_{{ v.id }}" value="{{ codigo }}" aria-label="{{ nombre }}"><span></span></button>{% endfor %}
+          {% for codigo, nombre in COLORES.items() if codigo != v.tono %}<button class="c-{{ codigo }}" form="voces" name="color_{{ v.id }}" value="{{ codigo }}" aria-label="{{ _(nombre) }}"><span></span></button>{% endfor %}
         </div>
       </details>
       {% endif %}
       <strong class="quien">{{ v.nombre }}</strong>
-      <span class="secundario">{{ ROLES[v.rol] }} · {{ v.tiempo | mmss }} hablando</span>
+      <span class="secundario">{{ _("{} · {} hablando", _(ROLES[v.rol]), v.tiempo | mmss) }}</span>
       {{ muestra(v) }}
     </div>
     {% if not en_marcha %}
     <div class="en-linea">
-      <input form="voces" name="nombre_{{ v.id }}" value="{{ v.nombre }}" maxlength="{{ MAX_NOMBRE }}" required aria-label="Nombre de {{ v.nombre }}">
-      <div class="roles" role="radiogroup" aria-label="Rol de {{ v.nombre }}">
-        {% for codigo, nombre in ROLES.items() %}<label><input class="solo-lector" type="radio" form="voces" name="rol_{{ v.id }}" value="{{ codigo }}"{% if codigo == v.rol %} checked{% endif %}><span>{{ nombre }}</span></label>{% endfor %}
+      <input form="voces" name="nombre_{{ v.id }}" value="{{ v.nombre }}" maxlength="{{ MAX_NOMBRE }}" required aria-label="{{ _("Nombre de {}", v.nombre) }}">
+      <div class="roles" role="radiogroup" aria-label="{{ _("Rol de {}", v.nombre) }}">
+        {% for codigo, nombre in ROLES.items() %}<label><input class="solo-lector" type="radio" form="voces" name="rol_{{ v.id }}" value="{{ codigo }}"{% if codigo == v.rol %} checked{% endif %}><span>{{ _(nombre) }}</span></label>{% endfor %}
       </div>
       {% if voces | length > 1 %}
-      <form class="a-la-derecha" method="post" action="/hablante/{{ v.id }}/unir" data-confirmar="Todo lo de «{{ v.nombre }}» pasará a «{destino}» y no se puede deshacer. ¿Unir?">
+      <form class="a-la-derecha" method="post" action="/hablante/{{ v.id }}/unir" data-confirmar="{{ _("Todo lo de «{}» pasará a «{}» y no se puede deshacer. ¿Unir?", v.nombre, "{destino}") }}">
         <details class="desplegable">
           <summary class="secundaria">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v4a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v4M6 20v-4a4 4 0 0 1 4-4"/><path d="m15 17 3 3 3-3"/></svg>Unir con
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v4a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v4M6 20v-4a4 4 0 0 1 4-4"/><path d="m15 17 3 3 3-3"/></svg>{{ _("Unir con") }}
           </summary>
-          <div class="voces" role="group" aria-label="Unir {{ v.nombre }} con">
+          <div class="voces" role="group" aria-label="{{ _("Unir {} con", v.nombre) }}">
             {% for otra in voces.values() if otra.id != v.id %}<button class="c-{{ otra.tono }}" name="destino_id" value="{{ otra.id }}"><span class="punto"></span><span>{{ otra.nombre }}</span></button>{% endfor %}
           </div>
         </details>
       </form>
-      <form method="post" action="/hablante/{{ v.id }}/borrar" data-confirmar="Se borrará la voz «{{ v.nombre }}» con todas sus frases ({{ v.frases }}). No se puede deshacer. ¿Borrar?">
-        <button class="secundaria peligro"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Borrar voz</button>
+      <form method="post" action="/hablante/{{ v.id }}/borrar" data-confirmar="{{ _("Se borrará la voz «{}» con todas sus frases ({}). No se puede deshacer. ¿Borrar?", v.nombre, v.frases) }}">
+        <button class="secundaria peligro"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>{{ _("Borrar voz") }}</button>
       </form>
       {% endif %}
     </div>
@@ -228,6 +228,6 @@
   </article>
   {% endfor %}
 
-  {% if voces %}<p class="ayuda">Al cambiar voces se actualizan la transcripción y la nota .md. El texto del resumen no se vuelve a generar.</p>{% endif %}
+  {% if voces %}<p class="ayuda">{{ _("Al cambiar voces se actualizan la transcripción y la nota .md. El texto del resumen no se vuelve a generar.") }}</p>{% endif %}
 </section>
 {% endblock %}

@@ -17,10 +17,10 @@
 
 {% macro colores(nombre, actual) %}
 <details class="paleta grande c-{{ actual }}" data-menu data-colores>
-  <summary aria-label="Color" title="Cambiar color"><span class="punto"></span></summary>
-  <div role="radiogroup" aria-label="Color">
+  <summary aria-label="{{ _("Color") }}" title="{{ _("Cambiar color") }}"><span class="punto"></span></summary>
+  <div role="radiogroup" aria-label="{{ _("Color") }}">
     {% for codigo, texto in VERDES.items() %}
-    <label class="c-{{ codigo }}" title="{{ texto }}"><input class="solo-lector" type="radio" name="{{ nombre }}" value="{{ codigo }}" aria-label="{{ texto }}"{% if codigo == actual %} checked{% endif %}><span></span></label>
+    <label class="c-{{ codigo }}" title="{{ _(texto) }}"><input class="solo-lector" type="radio" name="{{ nombre }}" value="{{ codigo }}" aria-label="{{ _(texto) }}"{% if codigo == actual %} checked{% endif %}><span></span></label>
     {% endfor %}
   </div>
 </details>
@@ -29,19 +29,19 @@
 {% macro notas(selector, ejemplo) %}
 <input type="hidden" name="enlaces" value="">{# así llega "enlaces" aunque no se marque ninguna #}
 <div class="elegidas" data-elegidas>
-  {% for n in selector.notas if n.marcada %}<span class="chip">{{ n.nombre }}</span>{% else %}<span class="secundario">Ninguna todavía.</span>{% endfor %}
+  {% for n in selector.notas if n.marcada %}<span class="chip">{{ n.nombre }}</span>{% else %}<span class="secundario">{{ _("Ninguna todavía.") }}</span>{% endfor %}
 </div>
-{% for p in selector.perdidas %}<p class="ayuda aviso-suave">«{{ p }}» ya no está en el vault: se quitará al guardar.</p>{% endfor %}
+{% for p in selector.perdidas %}<p class="ayuda aviso-suave">{{ _("«{}» ya no está en el vault: se quitará al guardar.", p) }}</p>{% endfor %}
 <details class="menu notas" data-notas>
-  <summary><span>Elegir notas del vault</span></summary>
+  <summary><span>{{ _("Elegir notas del vault") }}</span></summary>
   <div class="opciones">
-    <input type="search" placeholder="Buscar nota (p. ej. {{ ejemplo }})" aria-label="Buscar nota" data-buscar>
+    <input type="search" placeholder="{{ _("Buscar nota (p. ej. {})", ejemplo) }}" aria-label="{{ _("Buscar nota") }}" data-buscar>
     {% for n in selector.notas %}
-    {% if loop.first and n.indice %}<p class="grupo-opciones">Notas índice</p>{% endif %}
-    {% if not n.indice and (loop.first or loop.previtem.indice) %}<p class="grupo-opciones">Otras notas</p>{% endif %}
+    {% if loop.first and n.indice %}<p class="grupo-opciones">{{ _("Notas índice") }}</p>{% endif %}
+    {% if not n.indice and (loop.first or loop.previtem.indice) %}<p class="grupo-opciones">{{ _("Otras notas") }}</p>{% endif %}
     <label data-nombre="{{ n.nombre | lower }} {{ n.carpeta | lower }}" data-titulo="{{ n.nombre }}"><input class="solo-lector" type="checkbox" name="enlaces" value="{{ n.valor }}"{% if n.marcada %} checked{% endif %}><span>{{ n.nombre }}<small>{{ n.carpeta }}</small></span></label>
     {% endfor %}
-    <p class="secundario" data-sin-resultados hidden>Ninguna nota con ese nombre.</p>
+    <p class="secundario" data-sin-resultados hidden>{{ _("Ninguna nota con ese nombre.") }}</p>
   </div>
 </details>
 {% endmacro %}
@@ -49,7 +49,7 @@
 {# Escuchar una voz. "Otra muestra" solo sale si hay más de una tanda (3: speakers.MUESTRA_N_FRAGMENTOS). #}
 {% macro muestra(v) %}
 <span class="muestra">
-  <button type="button" class="secundaria" data-fragmentos="{{ v.muestra | tojson }}"{% if not v.muestra %} disabled{% endif %}>▶ Muestra</button>
-  {% if v.muestra | length > 3 %}<button type="button" class="secundaria" data-otra title="Escuchar otros fragmentos de esta voz"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.5M20 3.5v5h-5"/></svg>Otra muestra</button>{% endif %}
+  <button type="button" class="secundaria" data-fragmentos="{{ v.muestra | tojson }}"{% if not v.muestra %} disabled{% endif %}>{{ _("▶ Muestra") }}</button>
+  {% if v.muestra | length > 3 %}<button type="button" class="secundaria" data-otra title="{{ _("Escuchar otros fragmentos de esta voz") }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.5M20 3.5v5h-5"/></svg>{{ _("Otra muestra") }}</button>{% endif %}
 </span>
 {% endmacro %}

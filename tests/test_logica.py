@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import sys
 import tempfile
 import urllib.error
@@ -11,7 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from bamboo import config, db, gemini, notes, pipeline, speakers, summarize, worker  # noqa: E402
+from bamboo import config, db, gemini, i18n, notes, pipeline, speakers, summarize, worker  # noqa: E402
+from bamboo.traducciones import EN, IGUALES  # noqa: E402
 
 
 def seg(hablante, inicio, fin, texto="x"):
@@ -162,13 +164,13 @@ def test_pipeline_sin_ruido():
         ("A", "No, no, no."), ("B", "y y y"), ("A", "¿Y el verde?"), ("A", "¿Y el verde?"), ("A", "¿Y el verde?")])]
     pedido = {}
 
-    def resumir(lineas, vocabulario=""):
+    def resumir(lineas, vocabulario="", idioma="es"):
         pedido.update(lineas=lineas, vocabulario=vocabulario)
         return "## Resumen\nBucles."
 
     cambios = [(pipeline, "_transcribir", lambda g, wav: crudos), (pipeline.audio, "a_wav", lambda *a: None),
                (summarize, "liberar_gpu", lambda: None), (summarize, "descargar_modelo", lambda: None),
-               (summarize, "resumir", resumir), (summarize, "titulo", lambda resumen: "Bucles"),
+               (summarize, "resumir", resumir), (summarize, "titulo", lambda resumen, idioma="es": "Bucles"),
                (config, "obligatorio", lambda nombre: "x")]
     antes = [(m, n, getattr(m, n)) for m, n, _ in cambios]
     with datos_temporales() as raiz:
@@ -318,11 +320,11 @@ def test_clave_en_la_cabecera():
 def test_pipeline_con_gemini():
     locales = []
 
-    def ollama(lineas, vocabulario=""):
+    def ollama(lineas, vocabulario="", idioma="es"):
         locales.append(lineas)
         return "## Resumen\nEn local."
 
-    cambios = [(summarize, "resumir", ollama), (summarize, "titulo", lambda resumen: "Título local"),
+    cambios = [(summarize, "resumir", ollama), (summarize, "titulo", lambda resumen, idioma="es": "Título local"),
                (summarize, "descargar_modelo", lambda: None), (config, "obligatorio", lambda nombre: "x"),
                (config, "OLLAMA_MODEL", "modelo-local")]
     antes = [(m, n, getattr(m, n)) for m, n, _ in cambios]
@@ -385,7 +387,7 @@ def test_pipeline_con_gemini():
             nota = (config.DATA_DIR / g["nota_path"]).read_text(encoding="utf-8")
             assert not any(c in nota + g["resumen_aviso"] for c in (CLAVE_1, CLAVE_2))
 
-            def sin_ollama(lineas, vocabulario=""):
+            def sin_ollama(lineas, vocabulario="", idioma="es"):
                 raise config.ErrorBamboo("Ollama no está arrancado.")
 
             summarize.resumir = sin_ollama
@@ -464,6 +466,108 @@ def test_prompts():
     for nombre, valor in [("resumen", "transcripcion"), ("unir", "resumenes"), ("titulo", "resumenes")]:
         texto = summarize._prompt(nombre, vocabulario="y", **{valor: "x"})
         assert "español" in texto and "{{" not in texto, nombre
+
+
+def test_prompts_en_ingles():
+    """Los del inglés dicen lo mismo que los del español: mismos huecos y mismas reglas (cada «- » y cada «## »)."""
+    for nombre, valor in [("resumen", "transcripcion"), ("unir", "resumenes"), ("titulo", "resumenes"), ("gemini", "x")]:
+        es = (config.PROMPTS_DIR / f"{nombre}.txt").read_text(encoding="utf-8")
+        en = (config.PROMPTS_DIR / f"{nombre}.en.txt").read_text(encoding="utf-8")
+        assert re.findall(r"\{\{(\w+)\}\}", es) == re.findall(r"\{\{(\w+)\}\}", en), nombre
+        for marca in (r"(?m)^- ", r"(?m)^## ", r"(?m)^\d\. "):
+            assert len(re.findall(marca, es)) == len(re.findall(marca, en)), (nombre, marca)
+        assert "English" in en and not re.search(r"[áéíóúñ¿¡]", en.replace("«", "")), nombre
+        assert "español" in es and "English" not in es, nombre
+    texto = summarize._prompt("resumen", "en", vocabulario="y", transcripcion="x")
+    assert "## Teacher's announcements" in texto and "[STUDENT QUESTION]" in texto and "{{" not in texto
+    assert [l for l in summarize._prompt("unir", "en", resumenes="x").splitlines() if l.startswith("## ")] == [
+        "## Summary", "## Key points", "## Concepts and definitions", "## Examples", "## Teacher's announcements",
+        "## Questions answered"]
+    # Las marcas de quién habla salen en el idioma del prompt
+    hablantes = {1: {"rol": "profesor", "nombre": "Jesús"}, 2: {"rol": "alumno", "nombre": "Ana"}}
+    turnos = [{"hablante_id": 1, "inicio_s": 0, "segmentos": [{"texto": "Hola."}]},
+              {"hablante_id": 2, "inicio_s": 65, "segmentos": [{"texto": "¿Qué?"}]}]
+    assert summarize.lineas_de_turnos(turnos, hablantes) == ["[00:00] PROFESOR (Jesús): Hola.",
+                                                             "[01:05] [PREGUNTA DE ALUMNO] (Ana): ¿Qué?"]
+    assert summarize.lineas_de_turnos(turnos, hablantes, "en") == ["[00:00] TEACHER (Jesús): Hola.",
+                                                                   "[01:05] [STUDENT QUESTION] (Ana): ¿Qué?"]
+    assert "(none given)" in summarize._prompt("resumen", "en", vocabulario=summarize._vocabulario(" ", "en")) \
+        and "(ninguno indicado)" in summarize._prompt("resumen", vocabulario=summarize._vocabulario("", "es"))
+    assert i18n.actual() == "es"  # los bloques «como» no dejan el idioma cambiado
+
+
+def test_resumen_en_ingles():
+    assert summarize.limpiar_titulo("Intro to the network and the", "en") == "Intro to the network"
+    assert summarize.limpiar_titulo("uno dos tres cuatro cinco seis siete para ocho") == \
+        "uno dos tres cuatro cinco seis siete"
+    md = ("## Summary\nSomething.\n\n## Examples\n*(No examples were found in the transcript)*\n\n"
+          "## Questions answered\n\n## Key points\nNothing was mentioned in the transcript.\n\n"
+          "## Concepts and definitions\n*(Empty section)*\n\n## Teacher's announcements\nNo late submissions are accepted.")
+    assert summarize.quitar_secciones_vacias(md) == ("## Summary\nSomething.\n\n## Teacher's announcements\n"
+                                                     "No late submissions are accepted.")
+
+
+def test_idioma_del_resumen():
+    """Ajuste global: el prompt, las secciones, el título y el texto fijo de la nota salen en el idioma elegido, y cada
+    clase se queda con el de su resumen aunque luego cambie el ajuste."""
+    with datos_temporales() as raiz:
+        id_ = pipeline.crear_grabacion(silencio(raiz / "a.wav"), "Python", "2026-12-05", None, None, mover=True)
+        db.guardar_transcripcion(id_, [{"etiqueta": "A", "nombre": "Jesús", "rol": "profesor", "color": "bambu"},
+                                       {"etiqueta": "B", "nombre": "Ana", "rol": "alumno", "color": "cielo"}],
+                                 [{"hablante": "A", "inicio_s": 0, "fin_s": 5, "texto": "Hoy vemos bucles."},
+                                  {"hablante": "B", "inicio_s": 5, "fin_s": 9, "texto": "¿Es lo mismo que for?"}])
+        db.guardar_ajustes(AJUSTES_GEMINI)
+
+        def nota():
+            return (config.DATA_DIR / db.grabacion(id_)["nota_path"]).read_text(encoding="utf-8")
+
+        def pedido(**respuesta):
+            with google_falso(respuesta_gemini(**respuesta)) as (pedidas, _):
+                pipeline.run(id_)
+            return pedidas[0][2]["contents"][0]["parts"][0]["text"]
+
+        enviado = pedido()  # sin ajuste: español, como siempre
+        g = db.grabacion(id_)
+        assert g["resumen_idioma"] == "es" and "PROFESOR (Jesús)" in enviado and "Escribe siempre en español" in enviado
+        assert "- Asignatura: Python" in nota() and "## Transcripción" in nota()
+
+        db.guardar_ajustes({"idioma_resumen": "en"})
+        enviado = pedido(titulo="Loops in Python", resumen="## Summary\nWith Google.\n\n## Examples\n"
+                                                           "*(No examples were found in the transcript)*")
+        g = db.grabacion(id_)
+        assert "TEACHER (Jesús): Hoy vemos bucles." in enviado and "[STUDENT QUESTION] (Ana)" in enviado
+        assert "Always write in English" in enviado and "Escribe" not in enviado and "{{" not in enviado
+        assert (g["resumen_idioma"], g["titulo"], g["resumen_md"]) == ("en", "Loops in Python", "## Summary\nWith Google.")
+        assert "- Subject: Python" in nota() and "- Date: 2026-12-05" in nota() and "## Transcript" in nota()
+        assert "# Loops in Python" in nota() and "Transcripción" not in nota() and g["nota_path"].endswith("Loops in Python.md")
+
+        # La clase se queda con el idioma de su resumen: volver al español no le cambia la nota
+        db.guardar_ajustes({"idioma_resumen": "es"})
+        notes.escribir(id_)
+        assert "## Transcript" in nota() and "Transcripción" not in nota()
+        assert "Escribe siempre en español" in pedido()  # regenerar sí usa el ajuste de ahora
+        assert db.grabacion(id_)["resumen_idioma"] == "es" and "## Transcripción" in nota()
+        db.guardar_ajustes({"idioma_resumen": "fr"})  # un valor raro vale como español
+        assert "Escribe siempre en español" in pedido()
+
+        # Con Ollama, el mismo ajuste
+        prompts = []
+        cambios = [(summarize, "_generar", lambda prompt, keep: prompts.append(prompt) or (
+            "Local loops." if prompt.startswith("Write a title") else "## Summary\nLocal.")),
+                   (summarize, "descargar_modelo", lambda: None), (config, "obligatorio", lambda n: "x")]
+        antes = [(m, n, getattr(m, n)) for m, n, _ in cambios]
+        try:
+            for m, n, nuevo in cambios:
+                setattr(m, n, nuevo)
+            db.guardar_ajustes({"gemini_activo": "", "idioma_resumen": "en"})
+            pipeline.run(id_)
+        finally:
+            for m, n, viejo in antes:
+                setattr(m, n, viejo)
+        g = db.grabacion(id_)
+        assert prompts[0].startswith("You are an assistant") and "TEACHER (Jesús)" in prompts[0]
+        assert prompts[1].startswith("Write a title for this class in English")
+        assert (g["resumen_idioma"], g["titulo"], g["resumen_md"]) == ("en", "Local loops", "## Summary\nLocal.")
 
 
 def test_nombre_seguro():
@@ -624,6 +728,16 @@ def test_vault():
         assert db.grabacion(dos)["vault_path"] == g2["vault_path"]  # el nombre quedó libre
         vault.exportar(dos, nueva=True)
         assert db.grabacion(dos)["vault_path"].endswith("DNS (2).md")
+        # Una clase con el resumen en inglés lleva la plantilla y el texto fijo en inglés; las otras, como siempre
+        tres = clase("Routing basics", "2026-12-04")
+        db.actualizar_grabacion(tres, resumen_md="## Summary\nWith routes.", resumen_idioma="en")
+        notes.escribir(tres)
+        ingles = (v / db.grabacion(tres)["vault_path"]).read_text(encoding="utf-8")
+        assert "## Related notes" in ingles and "## Transcript" in ingles and "> Redes class on 2026-12-04" in ingles
+        assert re.search(r"- Previous class: \[\[2026-12-03 - DNS", ingles) and "Clase de" not in ingles, ingles
+        assert "Notas relacionadas" not in ingles and "## Transcripción" not in ingles and "# Routing basics" in ingles
+        assert "- Subject: Redes" in (config.DATA_DIR / db.grabacion(tres)["nota_path"]).read_text(encoding="utf-8")
+        assert "> Clase de Redes del 2026-12-03" in (v / db.grabacion(dos)["vault_path"]).read_text(encoding="utf-8")
         # Un vault que desaparece no rompe la grabación
         config.VAULT_DIR = raiz / "no-existe"
         notes.escribir(dos)
@@ -783,6 +897,76 @@ def _anotadas(id_):
     segmentos = db.segmentos(id_)
     speakers.anotar(segmentos, {h["id"]: h for h in db.hablantes(id_)})
     return segmentos
+
+
+def _en(funcion):
+    """Ejecuta la prueba con la interfaz en inglés y vuelve siempre al español."""
+    i18n.fijar("en")
+    try:
+        return funcion()
+    finally:
+        i18n.fijar("es")
+
+
+def test_i18n():
+    # En español nada cambia, tenga o no traducción
+    assert i18n.t("Ajustes de {}", "Redes") == "Ajustes de Redes" and i18n.t("Texto nuevo") == "Texto nuevo"
+
+    def en():
+        assert i18n.t("Ajustes de {}", "Redes") == "Settings of Redes"
+        assert i18n.t("Texto que no está") == "Texto que no está"          # sin traducción: el español, no un error
+        assert i18n.t("{} clases", 3) == "3 classes" and i18n.t("{} en {}", "2 clases", 2026) == "2 clases in 2026"
+        # Mensajes ya compuestos (errores guardados en la base): se reconocen por su forma, también por dentro
+        assert i18n.t("Falta HF_TOKEN en .env") == "HF_TOKEN is missing in .env"
+        assert i18n.t("El texto pasa de 1500 caracteres.") == "The text is over 1500 characters."
+        assert i18n.t("clave principal: error 429 de Google: sin cupo; clave de respaldo: no hay conexión con Google") == \
+            "primary key: Google error 429: sin cupo; backup key: no connection to Google"
+        assert i18n.t("Hay 2 notas «ASIR»: escribe su ruta (carpeta/nombre).\nNo existe la nota «X».") == \
+            "There are 2 notes «ASIR»: type its path (folder/name).\nThe note «X» does not exist."
+        assert i18n.t("Profesor") == "Teacher" and i18n.mes(12) == "December" and i18n.mes(9, corto=True) == "Sep"
+        # El HTML de las plantillas solo se fía de sus propios textos: los datos se escapan
+        assert str(i18n.html("Hay <b>{}</b>", "<i>")) == "Hay <b>&lt;i&gt;</b>"
+        assert [h["nombre"] for h in speakers.construir_hablantes([seg("A", 0, 9), seg("B", 9, 10), seg("D", 10, 11)])][:2] \
+            == ["Teacher", "Speaker 2"]
+        assert i18n.textos_js(["Hoy", "Texto que no está"])["textos"] == {"Hoy": "Today"}
+        assert i18n.textos_js([])["meses"][0] == "January" and i18n.textos_js([])["dias"] == "MTWTFSS"
+
+    _en(en)
+    assert i18n.mes(12) == "diciembre" and i18n.textos_js(["Hoy"])["textos"] == {}
+    i18n.fijar("xx")  # un idioma desconocido cae en español
+    assert i18n.actual() == "es"
+
+
+def test_i18n_todo_traducido():
+    """Cada texto marcado con _() en plantillas, JavaScript y código tiene su traducción."""
+    from bamboo import web
+    raiz = Path(__file__).resolve().parent.parent / "bamboo"
+    claves = {}
+    for f in raiz.glob("templates/*.html"):  # _("...") y _h('...')
+        for m in re.finditer(r"\b_h?\(\s*(?:\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)')", f.read_text(encoding="utf-8")):
+            claves[m.group(1) or m.group(2)] = f.name
+    for c in i18n.claves_js(raiz / "static"):
+        claves[c] = "js"
+    py = re.compile(r"(?:(?:ErrorBamboo|Fallo|i18n\.t)\(|HTTPException\(\d+,|_fallo\(\d+,)\s*(f?)\"((?:[^\"\\]|\\.)*)\"")
+    for f in raiz.glob("*.py"):
+        if f.name not in ("i18n.py", "traducciones.py"):
+            for m in py.finditer(f.read_text(encoding="utf-8")):
+                claves[re.sub(r"\{[^{}]*\}", "{}", m.group(2)) if m.group(1) else m.group(2)] = f.name
+    # Lo que se traduce por variable: constantes de la web, claves de Gemini y las cifras de Inicio
+    for valor in [*web.ESTADOS.values(), *web.ROLES.values(), *web.COLORES.values(), *web.TEMAS.values(),
+                  *config.VERDES.values(), *config.IDIOMAS.values(), *gemini.CLAVES.values(), "asignaturas", "clases",
+                  "de audio", "procesándose", "Inicio", "Asignaturas", "Clases", "Buscar", "Subir audio",
+                  *(m.group(1) for m in re.finditer(r'"(Sin grupo|Todas)"', "Sin grupo Todas"))]:
+        claves[valor] = "constantes"
+    # Las constantes con el texto en varias líneas (SOLO_PC, SIN_FRASES, vault.estado) también
+    claves.update({web.SOLO_PC: "web.py", db.SIN_FRASES: "db.py"})
+    claves = {k: o for k, o in claves.items() if k not in ("\\n", "; ") and not k.endswith(" ")}  # separadores y trozos
+    claves["No se pudo cargar el modelo de alineado de este idioma (¿sin conexión para descargarlo?). Reintenta."] = "pipeline.py"
+    sin = {k: o for k, o in claves.items() if k not in EN and k not in IGUALES}
+    assert not sin, f"sin traducir: {sin}"
+    for es, en in EN.items():  # los huecos del español y del inglés cuadran
+        assert es.count("{}") == en.count("{}") or "{0}" in en, es
+        assert "\"" not in en or "<" in en, en  # un " rompería los atributos title="..." de las plantillas
 
 
 if __name__ == "__main__":

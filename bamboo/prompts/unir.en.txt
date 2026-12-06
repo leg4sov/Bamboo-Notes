@@ -1,0 +1,19 @@
+You have the summaries of consecutive parts of the same class. Merge them into a single document
+in English and in Markdown format.
+
+Use these sections, in this order, and only the ones that have content:
+## Summary
+## Key points
+## Concepts and definitions
+## Examples
+## Teacher's announcements
+## Questions answered
+
+Rules:
+- If there is nothing to say for a section, do not write even its heading.
+- Remove repetitions, but do not lose any teacher's announcement (exams, deadlines, dates, rooms, "this will be on the exam").
+- Do not add anything that is not in the summaries.
+- Do not write a title or mention that the class came in parts: start directly with the first section.
+
+SUMMARIES:
+{{resumenes}}

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block titulo %}Inicio{% endblock %}
+{% block titulo %}{{ _("Inicio") }}{% endblock %}
 {% block contenido %}
 {# Animación de entrada: las tres cañas del logo crecen y se escribe el nombre (menus.js; al abrir la web). #}
 <div class="intro" id="intro" aria-hidden="true">
@@ -17,10 +17,10 @@
   <div class="texto-portada">
     <h1>Bamboo Notes</h1>
     <p class="firma">by <a href="https://github.com/leg4sov" target="_blank" rel="noopener noreferrer">leg4sov</a></p>
-    <p class="entradilla">Sube la grabación y Bamboo Notes la transcribe, separa las voces y la resume. Todo en tu ordenador.</p>
+    <p class="entradilla">{{ _("Sube la grabación y Bamboo Notes la transcribe, separa las voces y la resume. Todo en tu ordenador.") }}</p>
     <div class="acciones">
-      <a class="boton" href="/subir"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>Subir audio</a>
-      <a class="secundaria" href="/buscar"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>Buscar</a>
+      <a class="boton" href="/subir"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>{{ _("Subir audio") }}</a>
+      <a class="secundaria" href="/buscar"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>{{ _("Buscar") }}</a>
     </div>
   </div>
   {# Decoración: un pequeño bosque de bambú con los colores de la web. #}
@@ -43,7 +43,7 @@
 
 <ul class="cifras">
   {% for clase, valor, texto, ruta in cifras %}
-  <li><a class="cifra {{ clase }}" href="{{ ruta }}"><strong>{{ valor }}</strong><span>{{ texto }}</span></a></li>
+  <li><a class="cifra {{ clase }}" href="{{ ruta }}"><strong>{{ valor }}</strong><span>{{ _(texto) }}</span></a></li>
   {% endfor %}
 </ul>
 
@@ -52,33 +52,33 @@
 {% macro flecha(destino, texto, d) %}{% if destino %}<a class="engranaje" href="/inicio?ano={{ destino }}#actividad" aria-label="{{ texto }}" title="{{ texto }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{ d }}"/></svg></a>{% else %}<span class="engranaje apagado" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="{{ d }}"/></svg></span>{% endif %}{% endmacro %}
 <section class="actividad" id="actividad">
   <div class="titulo-seccion">
-    <h2>Actividad</h2>
+    <h2>{{ _("Actividad") }}</h2>
     <div class="navegar-meses">
-      {{ flecha(a.anterior, "Año anterior", "m14 7-5 5 5 5") }}
+      {{ flecha(a.anterior, _("Año anterior"), "m14 7-5 5 5 5") }}
       <span class="periodo">{{ a.ano }}</span>
-      {{ flecha(a.siguiente, "Año siguiente", "m10 7 5 5-5 5") }}
+      {{ flecha(a.siguiente, _("Año siguiente"), "m10 7 5 5-5 5") }}
     </div>
   </div>
   <div class="calor-caja" data-al-final>
-    <div class="calor" role="img" aria-label="{{ a.total }} {{ 'clase' if a.total == 1 else 'clases' }} en {{ a.ano }}">
-      <div class="calor-semana calor-dias" aria-hidden="true"><span></span><span>L</span><span></span><span>X</span><span></span><span>V</span><span></span></div>
+    <div class="calor" role="img" aria-label="{{ _("{} en {}", clases(a.total), a.ano) }}">
+      <div class="calor-semana calor-dias" aria-hidden="true"><span></span><span>{{ inicial_dia(0) }}</span><span></span><span>{{ inicial_dia(2) }}</span><span></span><span>{{ inicial_dia(4) }}</span><span></span></div>
       {% for semana in a.semanas %}
       <div class="calor-semana" aria-hidden="true">
         <span class="calor-mes">{{ a.etiquetas[loop.index0] }}</span>
-        {% for d in semana %}<span class="dia n{{ d.nivel }}{% if not d.del_ano %} fuera{% elif not d.dentro %} vacio{% endif %}"{% if d.dentro %} title="{{ d.n if d.n else 'Sin' }} {{ 'clase' if d.n == 1 else 'clases' }} · {{ d.fecha | fecha }}"{% endif %}></span>{% endfor %}
+        {% for d in semana %}<span class="dia n{{ d.nivel }}{% if not d.del_ano %} fuera{% elif not d.dentro %} vacio{% endif %}"{% if d.dentro %} title="{{ clases(d.n) if d.n else _("Sin clases") }} · {{ d.fecha | fecha }}"{% endif %}></span>{% endfor %}
       </div>
       {% endfor %}
     </div>
   </div>
   <div class="calor-pie">
-    <span>{{ a.total }} {{ "clase" if a.total == 1 else "clases" }} en {{ a.ano }}</span>
-    <span class="leyenda">Menos <i class="dia n0"></i><i class="dia n1"></i><i class="dia n2"></i><i class="dia n3"></i><i class="dia n4"></i> Más</span>
+    <span>{{ _("{} en {}", clases(a.total), a.ano) }}</span>
+    <span class="leyenda">{{ _("Menos") }} <i class="dia n0"></i><i class="dia n1"></i><i class="dia n2"></i><i class="dia n3"></i><i class="dia n4"></i> {{ _("Más") }}</span>
   </div>
 </section>
 
 <div class="inicio-columnas">
   <section>
-    <div class="titulo-seccion"><h2>Últimas clases</h2>{% if ultimas %}<a href="/panel">Ver todas</a>{% endif %}</div>
+    <div class="titulo-seccion"><h2>{{ _("Últimas clases") }}</h2>{% if ultimas %}<a href="/panel">{{ _("Ver todas") }}</a>{% endif %}</div>
     {% if ultimas %}
     <ul class="lista">
       {% for g in ultimas %}
@@ -86,10 +86,10 @@
         <a class="tarjeta" href="/grabacion/{{ g.id }}">
           <span class="icono"></span>
           <span class="datos">
-            <strong>{{ g.titulo or "Clase sin título todavía" }}</strong>
+            <strong>{{ g.titulo or _("Clase sin título todavía") }}</strong>
             <span class="meta"><span class="punto c-{{ g.color }}"></span> {{ g.asignatura }} • {{ g.fecha | fecha }}</span>
             <span class="fila">
-              <span class="chip{% if g.estado == 'error' %} mal{% endif %}">{{ ESTADOS[g.estado] }}</span>
+              <span class="chip{% if g.estado == 'error' %} mal{% endif %}">{{ _(ESTADOS[g.estado]) }}</span>
               {% if g.duracion_s %}<span class="duracion">{{ g.duracion_s | duracion }}</span>{% endif %}
             </span>
           </span>
@@ -98,18 +98,18 @@
       {% endfor %}
     </ul>
     {% else %}
-    <p class="secundario">Todavía no hay clases. <a href="/subir">Sube la primera</a>.</p>
+    <p class="secundario">{{ _("Todavía no hay clases.") }} <a href="/subir">{{ _("Sube la primera") }}</a>.</p>
     {% endif %}
   </section>
 
   <section>
-    <div class="titulo-seccion"><h2>Asignaturas</h2><a href="/asignaturas">Ver todas</a></div>
+    <div class="titulo-seccion"><h2>{{ _("Asignaturas") }}</h2><a href="/asignaturas">{{ _("Ver todas") }}</a></div>
     {% if asignaturas %}
     <ul class="chips-asignaturas">
       {% for a in asignaturas %}<li><a class="c-{{ a.color }}" href="/panel?asignatura={{ a.id }}"><span class="punto"></span>{{ a.nombre }}<small>{{ a.total }}</small></a></li>{% endfor %}
     </ul>
     {% else %}
-    <p class="secundario">Aún no hay asignaturas. <a href="/asignaturas">Crea la primera</a>.</p>
+    <p class="secundario">{{ _("Aún no hay asignaturas.") }} <a href="/asignaturas">{{ _("Crea la primera") }}</a>.</p>
     {% endif %}
   </section>
 </div>

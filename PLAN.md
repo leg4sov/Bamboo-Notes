@@ -1238,3 +1238,63 @@ Medido en la clase 6 entera (large-v3, misma transcripción y misma diarización
 | # | Fecha | Decisión | Motivo |
 |---|---|---|---|
 | D108 | 2026-12-06 | Se queda el modelo de alineado actual (`VOXPOPULI_ASR_BASE_10K_ES`); no se cambia al grande | el grande no mejora (más palabras estiradas, más cambios de voz en puntuación) y tarda el doble y gasta casi 2 GB más de VRAM. Medido por la sesión de planificación, no por esta |
+
+
+### Interfaz en español e inglés (2026-12-06)
+
+Ajustes → «Idioma de la interfaz» (Español / English). Es un ajuste global (tabla `ajustes`, clave `idioma`); sin
+valor, español. Solo cambia la interfaz: transcripciones, resúmenes, títulos, notas `.md` y prompts no se traducen
+(el resumen sigue saliendo en español).
+
+- `bamboo/i18n.py`: `_("Texto en español")` en las plantillas y `i18n.t(...)` en Python; `_h(...)` solo para textos
+  fijos con etiquetas (`<code>`, `<a>`). `bamboo/traducciones.py` guarda el diccionario es → en (`EN`). Si falta un
+  texto, sale en español, nunca un error. Los huecos son `{}` y los datos van aparte: `_("Ajustes de {}", nombre)`.
+- El idioma de cada petición se fija en el middleware (y en `pipeline.run` para el hilo del worker) con un `ContextVar`.
+- Mensajes ya compuestos o guardados en la base (errores de una clase, avisos de Gemini) se traducen al mostrarlos,
+  por su forma (`«Falta {} en .env»` reconoce `Falta HF_TOKEN en .env`); también las respuestas de error de la API.
+- JavaScript: la página lleva un JSON con el idioma, los meses, las iniciales de los días y los textos de los
+  `t("...")` de `static/*.js` (se recogen solos al arrancar); `window.t()` los usa. No hay diccionario duplicado.
+- Los nombres de voz por defecto («Profesor», «Hablante N») se crean en el idioma del momento del procesado; los ya
+  guardados no cambian.
+- Pruebas: `test_i18n_todo_traducido` falla si un texto marcado en plantillas, JS o código no tiene traducción;
+  `probar_ingles` (test_web) recorre las páginas principales en inglés y exige que no quede español de interfaz.
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D109 | 2026-12-06 | Idioma de la interfaz como ajuste global, con los textos en español como clave y diccionario es → en | sin dependencias ni archivos de catálogo; lo no traducido sale en español; el uso diario sigue igual |
+| D110 | 2026-12-06 | Los mensajes guardados o ya compuestos se traducen al mostrarlos, por patrón | así las clases con error o aviso antiguos también salen en inglés, sin migrar la base |
+| D111 | 2026-12-06 | El contenido (transcripción, resumen, notas, prompts) no se traduce | es lo que dijo la clase; el resumen en español sigue siendo lo que lee Oleg |
+| D112 | 2026-12-06 | Las claves de Gemini salen como «API key (primary)» y las frases las citan con «The {} key» | «{} key» daba «primary key» en minúscula al principio de frase |
+
+**Límites:** la redacción en inglés es mía y conviene que la revises; algunos detalles técnicos de errores (lo que
+devuelve Ollama o el sistema) pueden salir en su idioma original; los nombres de voz ya guardados no se traducen.
+
+
+### Idioma del resumen (2026-12-06)
+
+Ajustes → «Idioma del resumen» (Español / English), independiente del idioma de la interfaz; ajuste global `idioma_resumen`
+(sin valor o con uno raro, español). Decide en qué idioma escriben Gemini y Ollama el título y el resumen de las clases
+**nuevas o regeneradas**; las que ya existen no se tocan.
+
+- Prompts: `resumen.txt`, `unir.txt`, `titulo.txt` y `gemini.txt` tienen su versión `*.en.txt` con las mismas reglas
+  (también «no inventes avisos»). Las secciones en inglés son Summary, Key points, Concepts and definitions, Examples,
+  Teacher's announcements y Questions answered. Las marcas de quién habla pasan a `TEACHER` y `[STUDENT QUESTION]`.
+- `quitar_secciones_vacias` reconoce los rellenos de las dos lenguas («No se encontró… transcripción», «Nothing … transcript»);
+  `limpiar_titulo` quita los conectores finales de cada idioma (la lista depende del idioma del resumen).
+- Migración 010: `grabaciones.resumen_idioma` (por defecto `es`). Cada clase recuerda el idioma de su resumen, y con él
+  se escribe su nota `.md` y la del vault (plantilla `plantilla_clase.en.md`, «Subject», «Transcript», «Previous class»…).
+  Así, cambiar el ajuste después no cambia las cabeceras de las notas viejas al retocarlas. La plantilla propia de Oleg en
+  el vault (`00-Core/Templates/Clase Template.md`), si existe, sigue mandando sobre las de Bamboo.
+- En la web, el resumen va en un `<div lang="…">` con el idioma en que se escribió.
+- Pruebas: prompts en inglés con los mismos huecos y reglas que los españoles, título y secciones vacías en inglés, pipeline
+  con Gemini y con Ollama en los dos idiomas (prompt enviado, título, resumen, nota), nota del vault en inglés, y el ajuste
+  en la web.
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D113 | 2026-12-06 | El idioma del resumen es un ajuste aparte del de la interfaz, con español por defecto | la demo en inglés sale entera y real, y el uso diario no cambia |
+| D114 | 2026-12-06 | Cada clase guarda el idioma de su resumen (`resumen_idioma`) y su nota usa ese | los resúmenes viejos no se tocan y la nota no cambia de idioma al retocar la clase |
+| D115 | 2026-12-06 | Prompts en inglés como archivos `*.en.txt` junto a los españoles | editables sin reiniciar, como los actuales; el código solo elige el archivo |
+
+**No probado con un modelo real:** que Gemini o Ollama sigan tan bien las reglas del prompt en inglés (sobre todo «no inventes
+avisos») con una clase entera. Conviene regenerar una clase con el ajuste en inglés y revisarla antes de la demo.
