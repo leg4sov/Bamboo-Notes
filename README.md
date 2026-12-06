@@ -1,130 +1,128 @@
+<div align="center">
+
+<img src="bamboo/static/logo.svg" alt="" width="96">
+
 # Bamboo Notes
 
-Grabaciones de clase → transcripción con hablantes → resumen. Todo local, sin coste.
-Qué hace: [SPEC.md](SPEC.md) · Cómo está hecho: [PLAN.md](PLAN.md)
+**Graba tus clases, súbelas desde el móvil y recibe la transcripción con quién dijo qué, un resumen y una nota de Obsidian.**
+Todo se procesa en tu propio ordenador.
 
-## Instalar
+by [leg4sov](https://github.com/leg4sov)
 
-```bash
-uv venv --python 3.11
-uv sync
-cp .env.example .env   # y rellenar
+![Python](https://img.shields.io/badge/Python-3.11-4F7A30?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-web-4F7A30?logo=fastapi&logoColor=white)
+![WhisperX](https://img.shields.io/badge/WhisperX-large--v3-4F7A30)
+![pyannote](https://img.shields.io/badge/pyannote-voces-4F7A30)
+![Ollama](https://img.shields.io/badge/Ollama-resumen_local-4F7A30)
+![Gemini](https://img.shields.io/badge/Gemini-opcional-A5BF7F?logo=googlegemini&logoColor=white)
+
+<img src="docs/capturas/inicio.png" alt="Pantalla de inicio de Bamboo Notes: cifras, calendario de actividad y últimas clases" width="900">
+
+</div>
+
+> Las capturas usan datos inventados para la demo.
+
+## Qué hace
+
+- **Subir desde el iPhone**: graba con Notas de voz y súbelo por la Wi-Fi de casa; el PC hace el resto.
+- **Transcripción con voces**: Whisper `large-v3` en tu GPU y pyannote para separar quién habla. Cada frase con su
+  minuto: pulsa una y se oye desde ahí.
+- **Limpieza automática**: quita las frases que Whisper se inventa sobre el ruido ("Gracias por ver el video", bucles
+  repetidos) y pliega lo que parece ruido. No hay que revisar nada.
+- **Resumen en español** con secciones fijas: resumen, puntos clave, conceptos, ejemplos, **avisos del profesor**
+  (exámenes, entregas, fechas) y dudas resueltas. En local con Ollama, o con Google Gemini si lo activas.
+- **Gemini opcional** corrige palabras mal oídas por el contexto ("tabla virtual" → "aula virtual") y remienda los
+  cambios de voz, guardando siempre el original.
+- **Repaso rápido**: "Saltar silencios" se salta las pausas (en una clase real, unos 20 de 45 minutos).
+- **Organización**: asignaturas en grupos (p. ej. ASIR), buscador de texto en todas tus clases y calendario de
+  actividad del año.
+- **Obsidian**: cada clase se guarda como nota en la carpeta de su asignatura, con enlaces solo a notas que existen y
+  sin pisar nunca lo que hayas editado tú.
+- **Castellano, catalán e inglés** (el resumen, siempre en castellano). Tema claro y oscuro. Funciona igual en el móvil.
+
+## Capturas
+
+| Resumen de una clase | Transcripción por voces |
+|---|---|
+| <img src="docs/capturas/clase-resumen.png" alt="Resumen de una clase con secciones" width="440"> | <img src="docs/capturas/clase-transcripcion.png" alt="Transcripción coloreada por hablante" width="440"> |
+| **Hablantes** | **Subir audio** |
+| <img src="docs/capturas/clase-hablantes.png" alt="Lista de voces con muestras y roles" width="440"> | <img src="docs/capturas/subir.png" alt="Formulario para subir una grabación" width="440"> |
+| **Asignaturas** | **Buscar** |
+| <img src="docs/capturas/asignaturas.png" alt="Asignaturas agrupadas" width="440"> | <img src="docs/capturas/buscar.png" alt="Buscador con filtros" width="440"> |
+| **Tema oscuro** | **Ajustes (Gemini)** |
+| <img src="docs/capturas/inicio-oscuro.png" alt="Inicio en tema oscuro" width="440"> | <img src="docs/capturas/ajustes.png" alt="Ajustes de Google Gemini" width="440"> |
+
+<div align="center">
+<img src="docs/capturas/movil.png" alt="Inicio, transcripción y resumen en el móvil" width="720">
+</div>
+
+## Cómo funciona
+
+```mermaid
+flowchart LR
+    A[iPhone<br>Notas de voz] -- Wi-Fi --> B[Web FastAPI<br>en el PC]
+    B --> C[ffmpeg<br>WAV 16 kHz]
+    C --> D[WhisperX large-v3<br>texto + tiempos]
+    D --> E[pyannote<br>¿quién habla?]
+    E --> F[Filtro de ruido<br>y voces por palabra]
+    F --> G{Gemini<br>activado?}
+    G -- sí --> H[Gemini corrige<br>y resume]
+    G -- no / falla --> I[Ollama<br>en local]
+    H --> J[(SQLite)]
+    I --> J
+    J --> K[Panel web]
+    J --> L[Nota .md<br>y Obsidian]
 ```
 
-## Usar desde el móvil
+- La transcripción se hace en un proceso aparte: al terminar, la GPU queda libre y un fallo no tumba la web.
+- Una cola procesa las grabaciones de una en una; si apagas el PC a medias, se retoma al volver a arrancar.
+- Sin bases de datos externas ni servicios en la nube obligatorios: SQLite, ficheros y tu GPU.
 
-1. Rellena en `.env` `BAMBOO_PASSWORD` (tu contraseña) y `BAMBOO_SECRET` (`openssl rand -hex 32`).
-2. Arranca el servidor (déjalo en esa terminal):
+## Requisitos
+
+- Linux con una GPU NVIDIA de **8 GB** (probado en una RTX 5060 Laptop con Fedora). Una clase de 45 min tarda unos
+  3-5 min.
+- [`uv`](https://docs.astral.sh/uv/), `ffmpeg` y [Ollama](https://ollama.com) con un modelo de unos 9B
+  (`ollama pull huihui_ai/qwen3.5-abliterated:9b`).
+- Un token de lectura de Hugging Face con las condiciones de
+  [`pyannote/speaker-diarization-community-1`](https://huggingface.co/pyannote/speaker-diarization-community-1) aceptadas.
+
+## Instalación rápida
 
 ```bash
+git clone https://github.com/leg4sov/Bamboo-Notes.git
+cd Bamboo-Notes
+uv venv --python 3.11
+uv sync
+cp .env.example .env   # pon tu contraseña, BAMBOO_SECRET (openssl rand -hex 32) y HF_TOKEN
 uv run uvicorn bamboo.web:app --host 0.0.0.0 --port 8001
 ```
 
-3. Mira la IP del PC:
+Abre `http://localhost:8001` en el PC, o `http://<IP-del-PC>:8001` en el móvil (misma Wi-Fi).
 
-```bash
-ip -4 -brief addr
-```
+**Seguridad:** la web va por HTTP sin cifrar y con una sola contraseña. Arráncala solo en redes de confianza y no
+abras puertos del router.
 
-4. En el iPhone, en la misma Wi-Fi: `http://<IP-del-PC>:8001`. Desde Notas de voz: compartir → "Guardar en Archivos",
-   y luego elegir ese archivo en la web.
+## Documentación
 
-Al entrar verás el panel; para subir, el botón "Subir audio".
-
-Se para con `Ctrl+C`. Lo que estuviera a medias se retoma al volver a arrancar. Solo un `--workers` (el de por
-defecto) y sin `--reload`: la GPU es una.
-
-**Seguridad:** la web va por HTTP, sin cifrar, y el firewall de Fedora Workstation deja entrar al puerto 8001 desde
-cualquier red a la que estés conectado. Arranca el servidor solo en redes de confianza, usa una contraseña que no
-repitas en otro sitio y no abras puertos del router. Cambiar `BAMBOO_SECRET` cierra todas las sesiones.
-
-## El panel (en el PC)
-
-`http://localhost:8001` con el servidor arrancado.
-
-- **Inicio:** cifras, calendario de actividad del año (como el de GitHub), últimas clases y asignaturas.
-- **Asignaturas:** por grupos; crear una nueva; el engranaje abre sus ajustes.
-- **Clases:** todas las grabaciones por meses. **Buscar:** texto en título, resumen y transcripción, con filtros
-  de asignatura y fechas.
-- La barra lateral del PC va plegada (solo iconos); el asa de su borde la despliega.
-- **Reproductor** fijo arriba: play/pausa, barra para moverte, velocidad (1×, 1,25×, 1,5×, 2×) y **Saltar
-  silencios** (activado de serie; en el móvil, el botón ⏭): se salta los ratos de 1,5 s o más sin frases, incluido lo
-  marcado como ruido. Si pulsas una frase, se oye entera. El volumen es el del sistema.
-- **Transcripción:** cada voz de un color. Pulsa una frase para oírla desde ese segundo. Mientras suena, la frase
-  actual se resalta y la pantalla la sigue (si te vas a leer otra parte, no te arrastra). Las intervenciones cortas
-  (menos de 20 s) de quien no es el profesor salen plegadas; "Desplegar todo" las abre de golpe (p. ej. en una
-  reunión).
-- **Ruido:** lo que Whisper se inventa sobre el ruido ("Gracias por ver el video", "y y y", la misma frase corta
-  repetida 3 veces seguidas, o 4 aunque haya otras en medio) se quita solo al transcribir (un "Gracias." suelto de
-  una voz reconocida se respeta). Lo que no se sabe quién dijo sale plegado como **Posible ruido** y no va al resumen
-  ni a las notas; si lo corriges o le pones hablante, vuelve. En clases ya procesadas está el botón **Quitar ruido**
-  (rehace el resumen; lo quitado no se recupera).
-- **El lápiz** junto a cada frase: corrige el texto (sustituye al original, no se guarda copia), la **elimina**
-  (papelera) y lleva el botón
-  "Cambiar hablante", un menú para decir quién habla **en esa frase** (solo en esa): al pulsar un nombre se guarda
-  al momento, junto con el texto si lo has tocado.
-- **Hablantes:** "▶ Muestra" reproduce 3 fragmentos de una voz (los que más palabras distintas tienen); si son ruido o
-  no se reconoce, **Otra muestra** pone otros 3 (hasta 12, y vuelve a empezar). Ponle nombre y rol, o únela con otra
-  ("Unir con") o bórrala con todas sus frases ("Borrar voz"); ninguna de las dos se puede deshacer. Al cambiar algo
-  aparece arriba "Guardar cambios", que guarda todas las voces a la vez (si sales sin guardar, el navegador avisa). Pulsando el puntito de color de una voz sale un menú pequeño para cambiarlo (9 colores);
-  si no se elige ninguno, el profesor va en verde.
-  Si una voz que no es el profesor habla mucho, sale el aviso "¿Es también el profesor?"; con **No es el profesor**
-  no vuelve a salir para esa voz.
-- Cada cambio de voces o de texto rehace la nota `.md`. El resumen no cambia hasta que pulses **Regenerar resumen**.
-- Botones de cada clase: **Título**, **Descargar .md**, **Regenerar resumen** (o **Reintentar** si dio error) y
-  **Borrar** (pide confirmación; la nota del vault no se borra). **Volver a transcribir** rehace todo desde el audio
-  (usa la GPU) y pierde los nombres de voces y las correcciones; sirve para aplicar mejoras a clases ya subidas.
-- **Ajustes de una asignatura** (engranaje en Asignaturas o junto a su nombre): nombre, grupo (p. ej. ASIR),
-  color (verdes), idioma por defecto, vocabulario (para Whisper y para que el resumen corrija esos términos) y, para Obsidian, la carpeta del vault y las notas a
-  enlazar. El grupo tiene su propia página con la nota índice (p. ej. `ASIR`).
-- **Tema:** sol o luna, abajo en la barra lateral (hasta elegir, sigue al sistema). Ajustes generales: el engranaje
-  de abajo (de momento vacío).
-- Mientras una grabación se procesa se puede ver, pero no editar.
-
-## Obsidian
-
-Pon `VAULT_DIR=~/Documents/MiVault` en `.env` y reinicia el servidor. Las clases de una asignatura con carpeta
-elegida se guardan allí como nota nueva, siguiendo `bamboo/plantilla_clase.md` (o `00-Core/Templates/Clase
-Template.md` si existe en el vault). Enlazan a las notas del grupo y de la asignatura y a la clase anterior, solo si
-existen. Si editas, mueves o borras la nota en Obsidian, Bamboo ya no la toca.
-
-Vista previa sin escribir nada: `uv run python -m bamboo.vault <id>`.
-
-## Usar desde la terminal
-
-No mezcles terminal y servidor a la vez: compartirían la GPU y, si arrancas el servidor con un proceso de terminal
-a medias, le borraría los temporales y volvería a procesar esa grabación.
-
-```bash
-uv run python -m bamboo.pipeline clase.m4a --asignatura Redes --personas 5
-```
-
-Opciones: `--idioma es|ca|en` (idioma de esa grabación; por defecto el de la asignatura, y una asignatura nueva se
-queda con él; el resumen siempre sale en español), `--fecha AAAA-MM-DD`, `--titulo T`, `--json salida.json`.
-La nota queda en `data/notas/<asignatura>/`. Si algo falla, la grabación queda en `error` y se reintenta con
-`uv run python -m bamboo.pipeline --id N` (si ya estaba transcrita, solo vuelve a resumir).
-
-## Pruebas (sin GPU)
-
-```bash
-uv run python tests/test_logica.py
-```
-
-```bash
-uv run python tests/test_web.py
-```
+- [Guía de uso](docs/GUIA.md): todas las pantallas, Gemini, Obsidian, la terminal y las pruebas.
+- [SPEC.md](SPEC.md): qué hace la app y por qué.
+- [PLAN.md](PLAN.md): cómo está construida, fase a fase, con cada decisión y lo que se midió.
 
 ## Estado
 
-Fase 4.1 (filtro de ruido, borrar frases y voces, saltar silencios) construida. Siguiente: Fase 4.2 (comparar
-modelos con la GPU) y Fase 5 (escritorio y acceso remoto). Pendiente: probar con catalán real.
+| Fase | Contenido | |
+|---|---|---|
+| 0-3 | Entorno, transcripción con voces, web de subida, panel y edición de hablantes | Hecho |
+| 4 | Asignaturas, grupos, buscador, Obsidian, inicio y temas | Hecho |
+| 4.1-4.3 | Filtro de ruido, voces por palabra, saltar silencios, Gemini | Hecho (Gemini sin probar con clave real) |
+| 5 | Servicio de escritorio y acceso desde fuera de casa (Tailscale) | Pendiente |
 
-Requisitos: `ffmpeg`, `uv`, Ollama (`sudo systemctl enable --now ollama`) y un token de lectura de Hugging Face
-con las condiciones de `pyannote/speaker-diarization-community-1` aceptadas.
-Modelo de resumen: `ollama pull huihui_ai/qwen3.5-abliterated:9b` (o el que pongas en `OLLAMA_MODEL`).
-
-## Prueba de GPU (Fase 0)
+## Pruebas
 
 ```bash
-uv run python scripts/fase0_prueba.py data/prueba/clase.m4a --personas 5
+uv run python tests/test_logica.py
+uv run python tests/test_web.py
 ```
+
+No usan la GPU ni tocan tus datos: trabajan en carpetas temporales.
