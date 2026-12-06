@@ -26,11 +26,12 @@ def _enteros(*campos: str) -> dict:
     return {"type": "object", "required": list(campos), "properties": {c: {"type": "integer"} for c in campos}}
 
 
-ESQUEMA = {"type": "object", "required": ["correcciones", "cambios_voz", "mover", "titulo", "resumen"],
+ESQUEMA = {"type": "object", "required": ["correcciones", "cambios_voz", "mover", "titulo", "resumen", "temas"],
            "properties": {"correcciones": {"type": "array", "items": _CORRECCION},
                           "cambios_voz": {"type": "array", "items": _enteros("id", "voz_de")},
                           "mover": {"type": "array", "items": _enteros("id", "palabras", "a")},
-                          "titulo": {"type": "string"}, "resumen": {"type": "string"}}}
+                          "titulo": {"type": "string"}, "resumen": {"type": "string"},
+                          "temas": {"type": "array", "items": {"type": "integer"}}}}
 
 
 class Fallo(config.ErrorBamboo):
@@ -122,11 +123,12 @@ def _generar(prompt: str, clave: str, modelo: str) -> dict:
     # Las listas de voces se leen sueltas: una mal formada no tira un buen resumen (speakers las valida entrada a entrada).
     return {"titulo": titulo, "resumen": resumen, "correcciones": correcciones,
             "cambios_voz": _lista(datos, "cambios_voz"), "mover": _lista(datos, "mover"),
+            "temas": datos["temas"] if isinstance(datos.get("temas"), list) else None,  # None: Gemini no contestó
             "modelo": str(r.get("modelVersion") or modelo)[:80]}
 
 
 def generar(prompt: str, ajustes: dict) -> dict:
-    """{titulo, resumen, correcciones, cambios_voz, mover, modelo}, probando las claves en orden. Si ninguna puede, Fallo con cada porqué."""
+    """{titulo, resumen, correcciones, cambios_voz, mover, temas, modelo}, probando las claves en orden. Si ninguna puede, Fallo con cada porqué."""
     claves = [(nombre, ajustes[c]) for c, nombre in CLAVES.items() if ajustes.get(c)]
     if not claves:
         raise Fallo("no hay ninguna clave guardada en Ajustes")

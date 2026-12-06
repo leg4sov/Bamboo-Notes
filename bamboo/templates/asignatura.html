@@ -38,16 +38,19 @@
       <p class="aviso mal">{{ _h("No se encuentra el vault. Pon su ruta en <code>VAULT_DIR</code> del archivo <code>.env</code> y reinicia el servidor.") }}</p>
       {% else %}
       <p class="campo">{{ _("Carpeta donde se guardan sus clases") }}</p>
-      {{ menu("carpeta", opciones.carpeta, a.carpeta_vault, _("Carpeta del vault")) }}
+      {{ menu("carpeta", opciones.carpeta, opciones.carpeta_actual, _("Carpeta del vault")) }}
       <div class="si-nueva pila">
         <p class="campo">{{ _("Crear dentro de") }}</p>
         {{ menu("padre", opciones.padre, opciones.padre_defecto, _("Crear dentro de")) }}
         <label class="campo" for="nueva_carpeta">{{ _("Nombre de la carpeta") }}</label>
         <input id="nueva_carpeta" name="nueva_carpeta" maxlength="80" value="{{ a.nombre }}">
       </div>
+      {% if opciones.sugerida %}<p class="ayuda">{{ _("Sugerida porque se llama como la asignatura: se guarda al pulsar «Guardar cambios».") }}</p>{% endif %}
       <p class="ayuda">{{ _("Cada clase terminada se guarda allí como nota nueva. Si la editas en Obsidian, Bamboo ya no la cambia.") }}</p>
 
-      <p class="campo">{{ _("Enlazar con") }}</p>
+      <p class="ayuda">{{ _("Cada clase enlaza sola con la nota de cada carpeta de arriba (ASIR, la asignatura), si existe, y con las notas de esta asignatura de las que trata (las elige Gemini o, sin él, las palabras de su título). Nunca crea notas.") }}</p>
+
+      <p class="campo">{{ _("Enlazar con") }} <span class="secundario">{{ _("(extra)") }}</span></p>
       {{ notas(selector, "Networking") }}
       <p class="ayuda">{{ _("Cada clase enlaza a estas notas, a la nota índice de su grupo") }}{% if a.grupo %} ({{ a.grupo }}){% endif %} {{ _("y a la clase anterior.") }}</p>
       {% endif %}

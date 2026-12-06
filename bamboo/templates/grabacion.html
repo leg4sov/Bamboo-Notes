@@ -5,38 +5,47 @@
 {% block contenido %}
 <div class="encabezado">
   <a class="volver" href="/panel?asignatura={{ g.asignatura_id }}">{{ _("← Clases de {}", g.asignatura) }}</a>
-  <h1>{{ g.titulo or _("Clase sin título todavía") }}</h1>
+  <div class="titulo-clase">
+    <h1>{{ g.titulo or _("Clase sin título todavía") }}</h1>
+    {% if not en_marcha %}
+    <details class="desplegable" data-menu>
+      <summary class="lapiz" title="{{ _("Cambiar el título") }}" aria-label="{{ _("Cambiar el título") }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4"/></svg></summary>
+      <form class="caja en-linea" method="post" action="/grabacion/{{ g.id }}/titulo">
+        <input name="titulo" value="{{ g.titulo or '' }}" maxlength="200" required aria-label="{{ _("Título de la clase") }}">
+        <button class="secundaria principal">{{ _("Guardar") }}</button>
+      </form>
+    </details>
+    {% endif %}
+  </div>
   <p class="secundario">
     <span class="punto c-{{ g.color }}"></span> {{ g.asignatura }} • {{ g.fecha | fecha }}
     {% if g.duracion_s %}• {{ g.duracion_s | duracion }}{% endif %} • {{ idioma }}
   </p>
   {% if not en_marcha %}
   <div class="acciones">
-    <details class="desplegable">
-      <summary class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4"/></svg>{{ _("Título") }}</summary>
-      <form class="caja en-linea" method="post" action="/grabacion/{{ g.id }}/titulo">
-        <input name="titulo" value="{{ g.titulo or '' }}" maxlength="200" required aria-label="{{ _("Título de la clase") }}">
-        <button class="secundaria principal">{{ _("Guardar") }}</button>
-      </form>
+    <details class="desplegable" data-menu>
+      <summary class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Rehacer") }}<svg class="flecha" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+      <div class="voces rehacer">
+        {% if g.estado == "listo" %}
+        <form method="post" action="/grabacion/{{ g.id }}/regenerar" data-confirmar="{{ _("Se rehará el resumen con las voces y frases actuales (y el título).") if g.titulo_auto else _("Se rehará el resumen con las voces y frases actuales.") }}{% if gemini_activo %} {{ _("Gemini corregirá además las palabras mal transcritas y arreglará algún cambio de voz: lo que hayas corregido a mano no lo toca, y cada frase puede volver al original.") }}{% endif %} {{ _("¿Seguir?") }}">
+          <button><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Regenerar resumen") }}</button>
+        </form>
+        {% else %}
+        <form method="post" action="/grabacion/{{ g.id }}/reintentar">
+          <button><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Reintentar") }}</button>
+        </form>
+        {% endif %}
+        {% if turnos %}
+        <form method="post" action="/grabacion/{{ g.id }}/retranscribir" data-confirmar="{{ _("Se volverá a transcribir desde el audio (varios minutos usando la GPU). Se pierden los nombres, roles y colores de las voces, las correcciones de texto y de hablante y los avisos descartados, y vuelven las frases que eliminaste. ¿Seguir?") }}">
+          <button><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/></svg>{{ _("Volver a transcribir") }}</button>
+        </form>
+        {% endif %}
+      </div>
     </details>
-    {% if g.nota_path %}<a class="secundaria" href="/grabacion/{{ g.id }}/nota.md" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M8 11l4 4 4-4M5 19h14"/></svg>{{ _("Descargar .md") }}</a>{% endif %}
+    {% if g.nota_path %}<a class="secundaria compacto" href="/grabacion/{{ g.id }}/nota.md" download title="{{ _("Descargar .md") }}" aria-label="{{ _("Descargar .md") }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M8 11l4 4 4-4M5 19h14"/></svg></a>{% endif %}
     {% if ruido %}
     <form method="post" action="/grabacion/{{ g.id }}/limpiar" data-confirmar="{{ _("Frases que se quitan por ser ruido seguro o repeticiones en bucle (no se pueden recuperar): {}. Frases que quedan plegadas como «Posible ruido»: {}. Después se rehace el resumen. ¿Seguir?", ruido.quitar, ruido.marcar) }}">
       <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7 7v10M11 10v4M15 12h0M15 9.5l6 5M21 9.5l-6 5"/></svg>{{ _("Quitar ruido") }}</button>
-    </form>
-    {% endif %}
-    {% if g.estado == "listo" %}
-    <form method="post" action="/grabacion/{{ g.id }}/regenerar" data-confirmar="{{ _("Se rehará el resumen con las voces y frases actuales (y el título).") if g.titulo_auto else _("Se rehará el resumen con las voces y frases actuales.") }}{% if gemini_activo %} {{ _("Gemini corregirá además las palabras mal transcritas y arreglará algún cambio de voz: lo que hayas corregido a mano no lo toca, y cada frase puede volver al original.") }}{% endif %} {{ _("¿Seguir?") }}">
-      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Regenerar resumen") }}</button>
-    </form>
-    {% else %}
-    <form method="post" action="/grabacion/{{ g.id }}/reintentar">
-      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Reintentar") }}</button>
-    </form>
-    {% endif %}
-    {% if turnos %}
-    <form method="post" action="/grabacion/{{ g.id }}/retranscribir" data-confirmar="{{ _("Se volverá a transcribir desde el audio (varios minutos usando la GPU). Se pierden los nombres, roles y colores de las voces, las correcciones de texto y de hablante y los avisos descartados, y vuelven las frases que eliminaste. ¿Seguir?") }}">
-      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/></svg>{{ _("Volver a transcribir") }}</button>
     </form>
     {% endif %}
     <form method="post" action="/grabacion/{{ g.id }}/borrar" data-confirmar="{{ _("Se borrarán la grabación, su audio y su nota de Bamboo. No se puede deshacer.") }}{% if g.vault_path %} {{ _("La nota del vault se queda.") }}{% endif %} {{ _("¿Borrar?") }}">
@@ -48,6 +57,7 @@
   <div class="vault vault-{{ vault.codigo }}">
     <p><strong>{{ _("Obsidian:") }}</strong>
       {% if vault.codigo == "ok" %}<a href="{{ vault.abrir }}">{{ vault.texto }}</a>{% else %}{{ vault.texto }}{% endif %}</p>
+    {% if vault.enlazadas and vault.codigo in ("ok", "pendiente") %}<p class="ayuda">{{ _("Enlazada con: {}", vault.enlazadas | join(", ")) }}</p>{% endif %}
     {% for f in vault.fallos %}<p class="ayuda">{{ _("Enlace omitido: {}", f) }}</p>{% endfor %}
     {% if vault.codigo in ("pendiente", "falta", "editada") %}
     <form method="post" action="/grabacion/{{ g.id }}/vault">

@@ -206,9 +206,10 @@ AJUSTES_GEMINI = {"gemini_activo": "1", "gemini_clave_1": CLAVE_1, "gemini_clave
 
 
 def respuesta_gemini(titulo="Bucles en Python", resumen="## Resumen\nCon Google.", fin="STOP", correcciones=(),
-                     cambios_voz=(), mover=()):
+                     cambios_voz=(), mover=(), temas=None):
     texto = json.dumps({"titulo": titulo, "resumen": resumen, "correcciones": list(correcciones),
-                        "cambios_voz": list(cambios_voz), "mover": list(mover)})
+                        "cambios_voz": list(cambios_voz), "mover": list(mover),
+                        **({} if temas is None else {"temas": temas})})
     return {"modelVersion": "gemini-9-flash", "candidates": [{"finishReason": fin, "content": {"parts": [
         {"text": "pensando...", "thought": True}, {"text": texto}]}}]}
 
@@ -252,7 +253,7 @@ def test_gemini_cadena():
     with google_falso(respuesta_gemini()) as (pedidas, _):
         assert gemini.generar("texto", AJUSTES_GEMINI) == {
             "titulo": "Bucles en Python", "resumen": "## Resumen\nCon Google.", "correcciones": [], "cambios_voz": [],
-            "mover": [], "modelo": "gemini-9-flash"}
+            "mover": [], "temas": None, "modelo": "gemini-9-flash"}
         assert pedidas[0][:2] == ("models/gemini-flash-latest:generateContent", CLAVE_1)
     # Sin cupo o saturado: dos reintentos y a la de respaldo
     for codigo in (429, 500, 503):
@@ -570,6 +571,172 @@ def test_idioma_del_resumen():
         assert (g["resumen_idioma"], g["titulo"], g["resumen_md"]) == ("en", "Local loops", "## Summary\nLocal.")
 
 
+def _vault_de_clases(v: Path) -> None:
+    """Un vault como el de Oleg, en pequeño: carpetas «Clases» por asignatura, temas sueltos y notas índice."""
+    for nota in ("01-Inbox/ASIR.md", "06-Journal/Implantacion Web.md", "04-Knowledge/Programming/Programming.md",
+                 "04-Knowledge/Networking/Networking.md", "04-Knowledge/AI conversations/AI conversations.md",
+                 "04-Knowledge/ASIR/Implantacion Web/Práctica 4 Implantación de aplicación Python.md",
+                 "04-Knowledge/ASIR/Implantacion Web/Instalación y configuración de Nginx.md",
+                 "04-Knowledge/ASIR/Implantacion Web/Implantación de aplicativo web Flask PostgreSQL.md",
+                 "04-Knowledge/ASIR/Implantacion Web/Clases/2026-11-01 Nginx y Python antiguo.md",
+                 "04-Knowledge/ASIR/Redes/Protocolo DHCP.md", "04-Knowledge/ASIR/Redes/Clases/.vacio",
+                 "04-Knowledge/ASIR/Seguridad/Clases/.vacio"):
+        (v / nota).parent.mkdir(parents=True, exist_ok=True)
+        (v / nota).write_text("x", encoding="utf-8")
+
+
+def test_carpeta_sugerida():
+    from bamboo import vault
+    with datos_temporales() as raiz:
+        assert vault.sugerida("Redes") is None  # sin vault
+        v = raiz / "vault"
+        _vault_de_clases(v)
+        config.VAULT_DIR = v
+        assert vault.sugerida("Implantación Web") == "04-Knowledge/ASIR/Implantacion Web/Clases"  # sin tildes ni mayúsculas
+        assert vault.sugerida("redes") == "04-Knowledge/ASIR/Redes/Clases"
+        assert vault.sugerida("SEGURIDAD") == "04-Knowledge/ASIR/Seguridad/Clases"
+        assert vault.sugerida("Matemáticas") is None
+        assert vault.sugerida("Networking") == "04-Knowledge/Networking"  # sin «Clases»: la carpeta que se llama igual
+        assert "04-Knowledge/ASIR/Implantacion Web/Clases" in vault.carpetas()  # 4 niveles
+
+
+def test_enlaces_automaticos():
+    """Cada clase enlaza sola con las carpetas de arriba y con los temas que trata; solo notas que existen y sin repetir."""
+    import re
+    from bamboo import vault
+    with datos_temporales() as raiz:
+        v = raiz / "vault"
+        _vault_de_clases(v)
+        config.VAULT_DIR = v
+        antes = sorted(p for p in v.rglob("*") if p.is_file())
+        nombre = "Implantación Web"
+        carpeta = "04-Knowledge/ASIR/Implantacion Web/Clases"
+
+        def clase(titulo, resumen, fecha="2026-12-05"):
+            id_ = pipeline.crear_grabacion(silencio(raiz / "a.wav"), nombre, fecha, titulo, None, mover=True)
+            db.guardar_transcripcion(id_, [{"etiqueta": "A", "nombre": "Jesús", "rol": "profesor", "color": "bambu"}],
+                                     [{"hablante": "A", "inicio_s": 0, "fin_s": 5, "texto": "Hoy vemos cosas."}])
+            db.actualizar_grabacion(id_, estado="listo", resumen_md=resumen)
+            return id_
+
+        a = db.asignatura(nombre)
+        db.editar_asignatura(a["id"], carpeta_vault=carpeta)
+        uno = clase("Python en el servidor", "## Resumen\nSe despliega una app con Python y Gunicorn.")
+        g = db.grabacion(uno)
+
+        # Candidatas: la carpeta de la asignatura (sin «Clases») y las notas índice; no el diario ni los chats
+        nombres = [r.stem for r in vault.candidatas(g)]
+        assert nombres == ["Implantación de aplicativo web Flask PostgreSQL", "Instalación y configuración de Nginx", "Networking",
+                           "Programming", "Práctica 4 Implantación de aplicación Python"], nombres
+        assert vault.candidatas({**g, "carpeta_vault": None}) is None
+        # Sin Gemini: una palabra propia del título (no genérica, no de la asignatura) como palabra entera
+        notas = vault.candidatas(g)
+        assert [r.stem for r in vault.temas_locales(g, notas)] == ["Práctica 4 Implantación de aplicación Python"]
+        mira = lambda resumen: [r.stem for r in vault.temas_locales({**g, "titulo": None, "resumen_md": resumen}, notas)]
+        assert mira("Se instala NGINX y PostgreSQL") == ["Instalación y configuración de Nginx",   # 1 de 1 palabras propias
+                                                           "Implantación de aplicativo web Flask PostgreSQL"]  # 1 de 2
+        assert mira("Hablamos de la implantación de aplicaciones en el servidor web, práctica 4") == []  # solo genéricas
+        assert mira("Pythonista y nginxeros") == []                                                   # palabra entera
+        assert mira("Programming basics and networking") == ["Networking", "Programming"]
+        assert len(vault.temas_locales({**g, "titulo": None, "resumen_md": "nginx python flask postgresql programming networking"}, notas)) == 5
+        # Gemini: números válidos, sin repetir, con tope
+        assert [r.stem for r in vault.temas_de_gemini(notas, [2, 99, "x", True, 2, 0, -1, 5])] == [
+            "Instalación y configuración de Nginx", "Práctica 4 Implantación de aplicación Python"]
+        assert vault.temas_de_gemini(notas, []) == [] and len(vault.temas_de_gemini(notas, [1, 2, 3, 4, 5, 1, 2])) == 5
+
+        # La nota: carpeta de arriba que existe (ASIR; «Implantacion Web» no tiene nota y la del diario no cuenta), el tema, sin
+        # repetir lo manual, y ninguna nota creada
+        db.editar_asignatura(a["id"], enlaces="ASIR")
+        db.actualizar_grabacion(uno, enlaces_auto=None)
+        texto = vault.componer(db.grabacion(uno), vault._indice())
+        enlaces = re.findall(r"^- (?:Clase anterior: )?\[\[([^\]]+)\]\]", texto, re.M)
+        assert enlaces == ["ASIR", "Práctica 4 Implantación de aplicación Python"], enlaces
+        assert sorted(p for p in v.rglob("*") if p.is_file()) == antes
+        # Los temas guardados mandan sobre la regla (la nota se rehace igual) y las notas que ya no existen se omiten
+        guardados = vault.guardar_temas(g, notas, [2])
+        assert json.loads(guardados) == ["04-Knowledge/ASIR/Implantacion Web/Instalación y configuración de Nginx.md"]
+        db.actualizar_grabacion(uno, enlaces_auto=guardados)
+        assert "[[Instalación y configuración de Nginx]]" in vault.componer(db.grabacion(uno), vault._indice())
+        assert "Práctica 4" not in vault.componer(db.grabacion(uno), vault._indice())
+        (v / json.loads(guardados)[0]).unlink()
+        assert "Nginx" not in vault.componer(db.grabacion(uno), vault._indice())
+        assert vault.guardar_temas(g, None, None) is None and json.loads(vault.guardar_temas(g, [], None)) == []
+        assert vault.nombres_enlazados(["- [[ASIR]]", "- [[a/b|Dup]]", "- Clase anterior: [[X]]"]) == ["ASIR", "Dup", "X"]
+
+        # Nombre repetido: el enlace lleva la ruta. Dos notas «ASIR»: ya no es única y no se enlaza
+        (v / "04-Knowledge/ASIR.md").write_text("x", encoding="utf-8")
+        db.editar_asignatura(a["id"], enlaces="")
+        assert "[[ASIR]]" not in vault.componer(db.grabacion(uno), vault._indice())
+        (v / "04-Knowledge/ASIR.md").unlink()
+
+        # Exportar elige los temas de una clase antigua (sin 'enlaces_auto') con la regla local y los guarda
+        dos = clase("Nginx", "## Resumen\nSe configura Nginx.", "2026-12-06")
+        db.actualizar_grabacion(dos, enlaces_auto=None)
+        (v / "04-Knowledge/ASIR/Implantacion Web/Instalación y configuración de Nginx.md").write_text("x", encoding="utf-8")
+        vault.exportar(dos)
+        g2 = db.grabacion(dos)
+        assert json.loads(g2["enlaces_auto"]) == ["04-Knowledge/ASIR/Implantacion Web/Instalación y configuración de Nginx.md"]
+        nota = (v / g2["vault_path"]).read_text(encoding="utf-8")
+        assert "[[ASIR]]" in nota and "[[Instalación y configuración de Nginx]]" in nota
+        assert vault.estado(g2)[0] == "ok"
+
+
+def test_temas_con_gemini():
+    """Gemini elige los temas en la misma petición; sin Gemini, o si no contesta, vale la regla local."""
+    from bamboo import vault
+    with datos_temporales() as raiz:
+        v = raiz / "vault"
+        _vault_de_clases(v)
+        config.VAULT_DIR = v
+        a = db.asignatura("Implantación Web")
+        db.editar_asignatura(a["id"], carpeta_vault="04-Knowledge/ASIR/Implantacion Web/Clases")
+        id_ = pipeline.crear_grabacion(silencio(raiz / "a.wav"), "Implantación Web", "2026-12-05", None, None, mover=True)
+        db.guardar_transcripcion(id_, [{"etiqueta": "A", "nombre": "Jesús", "rol": "profesor", "color": "bambu"}],
+                                 [{"hablante": "A", "inicio_s": 0, "fin_s": 5, "texto": "Hoy vemos Python."}])
+        db.guardar_ajustes(AJUSTES_GEMINI)
+        notas = [r.stem for r in vault.candidatas(db.grabacion(id_))]
+        numero = lambda titulo: notas.index(titulo) + 1
+
+        def hacer(**respuesta):
+            with google_falso(respuesta_gemini(**respuesta)) as (pedidas, _):
+                pipeline.run(id_)
+            return pedidas[0][2]["contents"][0]["parts"][0]["text"], json.loads(db.grabacion(id_)["enlaces_auto"])
+
+        python, nginx = "Práctica 4 Implantación de aplicación Python", "Instalación y configuración de Nginx"
+        enviado, temas = hacer(resumen="## Resumen\nSolo Python.", temas=[numero(nginx), 99, numero(nginx)])
+        assert "NOTAS DEL VAULT:\n1. Implantación de aplicativo web Flask PostgreSQL\n" in enviado
+        assert f"{numero(python)}. {python}\n" in enviado and "{{" not in enviado
+        assert [Path(t).stem for t in temas] == [nginx]           # manda Gemini, aunque el resumen diga Python
+        assert hacer(resumen="## Resumen\nSolo Python.", temas=[])[1] == []   # [] vale: ningún tema
+        assert [Path(t).stem for t in hacer(resumen="## Resumen\nSolo Python.")[1]] == [python]  # no contestó: regla local
+        # En inglés, la lista y la instrucción también
+        db.guardar_ajustes({"idioma_resumen": "en"})
+        enviado = hacer(titulo="Servers", resumen="## Summary\nPython.", temas=[numero(python)])[0]
+        assert "VAULT NOTES:\n1. Implantación de aplicativo" in enviado and "NOTAS DEL VAULT" not in enviado
+        db.guardar_ajustes({"idioma_resumen": "es"})
+        # Sin carpeta de vault: no se elige nada (se elegirá al exportar) y no se manda lista
+        db.editar_asignatura(a["id"], carpeta_vault="")
+        with google_falso(respuesta_gemini(temas=[1])) as (pedidas, _):
+            pipeline.run(id_)
+        assert db.grabacion(id_)["enlaces_auto"] is None
+        assert "NOTAS DEL VAULT:\n(ninguna)" in pedidas[0][2]["contents"][0]["parts"][0]["text"]
+        # Con Ollama (Gemini apagado): la regla local
+        db.editar_asignatura(a["id"], carpeta_vault="04-Knowledge/ASIR/Implantacion Web/Clases")
+        db.guardar_ajustes({"gemini_activo": ""})
+        cambios = [(summarize, "resumir", lambda lineas, vocabulario="", idioma="es": "## Resumen\nSe instala Nginx."),
+                   (summarize, "titulo", lambda resumen, idioma="es": "Nginx"),
+                   (summarize, "descargar_modelo", lambda: None), (config, "obligatorio", lambda n: "x")]
+        antes = [(m, n, getattr(m, n)) for m, n, _ in cambios]
+        try:
+            for m, n, nuevo in cambios:
+                setattr(m, n, nuevo)
+            pipeline.run(id_)
+        finally:
+            for m, n, viejo in antes:
+                setattr(m, n, viejo)
+        assert [Path(t).stem for t in json.loads(db.grabacion(id_)["enlaces_auto"])] == [nginx]
+
+
 def test_nombre_seguro():
     assert notes.nombre_seguro("Redes: capa 2/3?") == "Redes capa 2 3"
     for malo in ["..", ".", "", "   ", "../..", "/etc/passwd", "..\\..", ". . .", ".oculto", "a\x00b\n"]:
@@ -653,8 +820,10 @@ def test_vault():
         (v / "04-Knowledge/ASIR/Redes/muy/hondo").mkdir(parents=True)
         (v / "04-Knowledge/AI conversations").mkdir()
         assert vault.carpetas() == ["04-Knowledge/a", "04-Knowledge/ASIR", "04-Knowledge/ASIR/Redes",
-                                    "04-Knowledge/b", "04-Knowledge/Networking"]   # solo apuntes, hasta 3 niveles
-        assert "04-Knowledge/ASIR/Redes" not in vault.padres() and vault.padres()[0] == "04-Knowledge"
+                                    "04-Knowledge/ASIR/Redes/muy", "04-Knowledge/b",
+                                    "04-Knowledge/Networking"]   # solo apuntes, hasta 4 niveles
+        assert "04-Knowledge/ASIR/Redes/muy" not in vault.padres() and "04-Knowledge/ASIR/Redes" in vault.padres() \
+            and vault.padres()[0] == "04-Knowledge"
         assert vault.etiqueta_carpeta("04-Knowledge/ASIR/Redes") == "ASIR › Redes"
         notas = {n["nombre"]: n for n in vault.notas_enlazables()}
         assert set(notas) == {"ASIR", "Networking", "Dup"} and notas["Networking"]["indice"]  # sin 00-Core ni diario
@@ -665,7 +834,7 @@ def test_vault():
             ["04-Knowledge/a/Dup", "04-Knowledge/b/Dup"]                                   # repetida: con su ruta
         assert not [c for c in vault.carpetas() if c.startswith(("00-Core", "06-Journal", ".obsidian"))]
         for mala in ("../..", "/etc", "00-Core", "06-Journal", ".obsidian", "", "no-existe", "01-Inbox",
-                     "04-Knowledge/AI conversations", "04-Knowledge/ASIR/Redes/muy"):
+                     "04-Knowledge/AI conversations", "04-Knowledge/ASIR/Redes/muy/hondo"):
             try:
                 vault.carpeta(mala)
                 raise AssertionError(mala)

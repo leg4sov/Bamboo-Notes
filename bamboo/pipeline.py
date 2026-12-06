@@ -16,7 +16,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 
-from bamboo import audio, config, db, gemini, i18n, notes, speakers, summarize
+from bamboo import audio, config, db, gemini, i18n, notes, speakers, summarize, vault
 
 
 def crear_grabacion(ruta_origen: Path, asignatura: str, fecha: str, titulo: str | None,
@@ -129,14 +129,18 @@ def _resumir(grabacion_id: int) -> None:
     ajustes = db.ajustes()  # se leen cada vez: un cambio en la web vale sin reiniciar
     idioma = ajustes.get("idioma_resumen") if ajustes.get("idioma_resumen") in i18n.IDIOMAS else "es"
     aviso = None
+    notas = vault.candidatas(g)  # las notas con las que puede enlazar por tema; None si no va a ningún vault
     if ajustes.get("gemini_activo"):
         try:
-            r = summarize.con_gemini(segmentos, hablantes, g["asignatura"], g["vocabulario"], ajustes, idioma)
+            r = summarize.con_gemini(segmentos, hablantes, g["asignatura"], g["vocabulario"], ajustes, idioma,
+                                     [n.stem for n in notas or []])
         except gemini.Fallo as e:
             aviso = str(e)
         else:
             campos = {"resumen_md": r["resumen"], "resumen_origen": f"gemini:{r['modelo']}", "resumen_aviso": None,
-                      "resumen_idioma": idioma}
+                      "resumen_idioma": idioma,
+                      "enlaces_auto": vault.guardar_temas({**g, "titulo": r["titulo"] or g["titulo"], "resumen_md": r["resumen"]},
+                                                          notas, r["temas"] if notas else None)}
             if titulo_libre and r["titulo"]:
                 campos.update(titulo=r["titulo"], titulo_auto=1)
             correcciones = speakers.correcciones_validas(segmentos, r["correcciones"])
@@ -154,8 +158,12 @@ def _resumir(grabacion_id: int) -> None:
             resumen = summarize.resumir(lineas, g["vocabulario"], idioma)
             db.actualizar_grabacion(grabacion_id, resumen_md=resumen, resumen_origen=f"ollama:{config.OLLAMA_MODEL}",
                                     resumen_aviso=aviso, resumen_idioma=idioma)
+            titulo = g["titulo"]
             if titulo_libre:
-                db.actualizar_grabacion(grabacion_id, titulo=summarize.titulo(resumen, idioma) or None, titulo_auto=1)
+                titulo = summarize.titulo(resumen, idioma) or None
+                db.actualizar_grabacion(grabacion_id, titulo=titulo, titulo_auto=1)
+            db.actualizar_grabacion(grabacion_id, enlaces_auto=vault.guardar_temas(
+                {**g, "titulo": titulo, "resumen_md": resumen}, notas, None))
         finally:
             summarize.descargar_modelo()  # la GPU queda libre pase lo que pase
     except config.ErrorBamboo as e:

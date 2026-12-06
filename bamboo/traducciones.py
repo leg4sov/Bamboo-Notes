@@ -374,6 +374,7 @@ EN = {
     "Mes siguiente": "Next month",
     # Texto fijo de las notas y de los prompts, en el idioma del resumen de cada clase
     "PROFESOR": "TEACHER",
+    "(ninguna)": "(none)",
     "[PREGUNTA DE ALUMNO]": "[STUDENT QUESTION]",
     "(ninguno indicado)": "(none given)",
     "Sin título": "Untitled",
@@ -387,6 +388,14 @@ EN = {
     "Idioma del resumen": "Summary language",
     "El idioma en que se escriben el título y el resumen de las clases nuevas o regeneradas, con Gemini o con Ollama. Las que ya están hechas no cambian.":
         "The language the title and summary of new or regenerated classes are written in, with Gemini or Ollama. Classes that are already done do not change.",
+    "Sugerida porque se llama como la asignatura: se guarda al pulsar «Guardar cambios».":
+        "Suggested because it has the same name as the subject: it is saved when you press “Save changes”.",
+    "Cada clase enlaza sola con la nota de cada carpeta de arriba (ASIR, la asignatura), si existe, y con las notas de esta asignatura de las que trata (las elige Gemini o, sin él, las palabras de su título). Nunca crea notas.":
+        "Each class links by itself to the note of every folder above it (ASIR, the subject), if it exists, and to the notes of this subject it covers (Gemini picks them or, without it, the words in their title). It never creates notes.",
+    "(extra)": "(extra)",
+    "Enlazada con: {}": "Linked to: {}",
+    "Cambiar el título": "Change the title",
+    "Rehacer": "Redo",
     "Hoy": "Today",
     "Fecha": "Date",
     "(p. ej. ASIR)": "(e.g. ASIR)",

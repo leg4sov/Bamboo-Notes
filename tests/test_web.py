@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -564,6 +565,10 @@ def probar_ingles(puerto, sesion, ver, enviar):
     pagina = ver(f"/grabacion/{id_}")[2]
     assert "Summary" in pagina and "Transcript" in pagina and "Speakers" in pagina and "Teacher" in pagina
     assert '<div lang="es">' in pagina  # el resumen lleva el idioma en que se escribió
+    # Cabecera de la clase: lápiz junto al título y un solo menú «Rehacer» con las acciones que vuelven a generar
+    assert 'aria-label="Change the title"' in pagina and 'title="Change the title"' in pagina
+    assert "Redo" in pagina and "Regenerate summary" in pagina and "Transcribe again" in pagina
+    assert ">Title</summary>" not in pagina and pagina.index("Redo") < pagina.index("Regenerate summary")
     assert "It could not be corrected or summarized with Google (primary key: Google error 429: quota; backup key: no " \
            "connection to Google); summary made locally." in pagina
     assert ">Dic<" not in ver("/inicio")[2] and ">Dec<" in ver("/inicio")[2] and "5 Dec 2026" in ver("/panel")[2]
@@ -602,6 +607,34 @@ def probar_fase4(puerto, sesion, ver, enviar):
     for malo in ("//otra.web", "https://otra.web", "/\\otra.web"):
         assert enviar("/tema", tema="claro", volver=malo) == (303, "/panel")
     assert '<html lang="es">' in pedir(puerto, "GET", "/panel", cabeceras={**sesion, "Cookie": sesion["Cookie"] + "; bamboo_tema=<x>"})[2]
+
+    # Cabecera de la clase en español y el menú «Rehacer»: reintentar (en error) o regenerar (listo), y volver a transcribir
+    pagina = ver("/grabacion/1")[2]
+    assert 'aria-label="Cambiar el título"' in pagina and "Rehacer" in pagina
+    assert pagina.count('action="/grabacion/1/regenerar"') == 1 and ">Título</summary>" not in pagina
+    assert 'class="secundaria compacto"' in pagina and 'title="Descargar .md"' in pagina and 'aria-label="Descargar .md"' in pagina
+
+    # La carpeta «Clases» de la asignatura se propone sola (sin guardarla) y los enlaces automáticos se explican
+    vault_prueba = config.DATA_DIR / "vault-prueba"
+    nombre_asig = "Redes de Prueba"
+    asig = db.asignatura(nombre_asig)["id"]
+    clases = f"04-Knowledge/ASIR/{nombre_asig}/Clases"
+    for carpeta in (clases, "04-Knowledge/ASIR/Otra/Clases"):
+        (vault_prueba / carpeta).mkdir(parents=True)
+    config.VAULT_DIR = vault_prueba
+    try:
+        pagina = ver(f"/asignatura/{asig}")[2]
+        assert f"ASIR › {nombre_asig} › Clases" in pagina and "Sugerida porque se llama como la asignatura" in pagina
+        assert f'value="{clases}" checked' in pagina and db.asignatura_por_id(asig)["carpeta_vault"] == ""
+        assert "Cada clase enlaza sola con la nota de cada carpeta de arriba" in pagina
+        assert enviar(f"/asignatura/{asig}", nombre=nombre_asig, color="musgo", idioma="es", vocabulario="", grupo="",
+                      carpeta=clases)[0] == 303
+        assert db.asignatura_por_id(asig)["carpeta_vault"] == clases
+        assert "Sugerida porque" not in ver(f"/asignatura/{asig}")[2]
+    finally:
+        enviar(f"/asignatura/{asig}/borrar")
+        config.VAULT_DIR = None
+        shutil.rmtree(vault_prueba)
 
     # Título a mano: ya no lo cambia el resumen
     assert enviar("/grabacion/1/titulo", titulo="  Tema  3: <redes> ") == (303, "/grabacion/1")

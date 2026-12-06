@@ -11,6 +11,7 @@ Reglas, por las normas del vault de Oleg:
 import hashlib
 import json
 import re
+import unicodedata
 from datetime import date
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from bamboo.speakers import agrupar_turnos, fiables, mmss
 
 # Las clases solo se guardan en el conocimiento del vault, hasta 3 niveles (04-Knowledge/ASIR/Redes).
 CARPETA_CLASES = "04-Knowledge"
-MAX_NIVELES = 3
+MAX_NIVELES = 4  # 04-Knowledge/ASIR/Implantacion Web/Clases
 NO_CLASES = {"AI conversations"}  # chats guardados por el hook, no apuntes
 # Notas que no se ofrecen para enlazar: sistema, diario personal y esos chats.
 NO_ENLAZAR = {"00-Core", "06-Journal", *NO_CLASES}
@@ -27,6 +28,15 @@ PLANTILLA_VAULT = "00-Core/Templates/Clase Template.md"  # si Oleg la crea, mand
 PLANTILLA_BAMBOO = {"es": Path(__file__).resolve().parent / "plantilla_clase.md",
                     "en": Path(__file__).resolve().parent / "plantilla_clase.en.md"}  # según el idioma del resumen
 ROMPE_ENLACES = re.compile(r"[#^\[\]|]")  # en el nombre de una nota, estos caracteres rompen [[...]]
+CARPETA_DE_CLASES = "Clases"  # dentro de la carpeta de cada asignatura: las notas de clase, aparte de sus temas
+MAX_TEMAS = 5
+MAX_CANDIDATAS = 150  # las que se ofrecen a Gemini: con tantas la lista ya no ayuda
+# Palabras que no dicen de qué trata una nota: no bastan para enlazarla (ya sin tildes ni mayúsculas).
+GENERICAS = {
+    "practica", "practicas", "instalacion", "configuracion", "implantacion", "implementacion", "aplicacion",
+    "aplicativo", "servidor", "server", "basica", "basico", "entorno", "web", "introduccion", "administracion",
+    "conexion", "apuntes", "teoria", "tema", "ejercicio", "ejercicios", "clase", "clases", "resumen", "notas", "nota",
+    "guia", "con", "para", "por", "del", "una", "los", "las", "the", "and", "for", "with", "from", "into"}
 
 
 def activo() -> bool:
@@ -201,26 +211,144 @@ def _campo(texto: str) -> str:
     return " ".join(str(texto).replace("\\", "/").replace('"', "'").split())
 
 
+def _clave(texto: str) -> str:
+    """Sin tildes, mayúsculas ni signos: «Implantación Web» y «implantacion-web» son lo mismo."""
+    return " ".join(_palabras(texto))
+
+
+def _palabras(texto: str) -> list[str]:
+    sin_tildes = "".join(c for c in unicodedata.normalize("NFKD", texto.lower()) if not unicodedata.combining(c))
+    return re.findall(r"[a-z0-9]+", sin_tildes)
+
+
+def _sin_clases(rel: str) -> Path:
+    """La carpeta de la asignatura: la de sus clases sin el «Clases» del final, si lo lleva."""
+    partes = Path(rel).parts
+    return Path(*partes[:-1]) if len(partes) > 1 and partes[-1] == CARPETA_DE_CLASES else Path(rel)
+
+
+def sugerida(nombre: str) -> str | None:
+    """La carpeta de clases que se llama como la asignatura (04-Knowledge/ASIR/Redes/Clases para «Redes»), si solo hay una."""
+    if not activo():
+        return None
+    for ultima in (CARPETA_DE_CLASES, None):  # primero la carpeta «Clases» de la asignatura; si no, la carpeta misma
+        coinciden = [c for c in carpetas() if Path(c).parts[-1] == ultima and len(Path(c).parts) >= 3
+                     and _clave(Path(c).parts[-2]) == _clave(nombre)] if ultima else [
+            c for c in carpetas() if _clave(Path(c).parts[-1]) == _clave(nombre)]
+        if len(coinciden) == 1:
+            return coinciden[0]
+    return None
+
+
+def candidatas(g: dict) -> list[Path] | None:
+    """Las notas con las que puede enlazar una clase por su tema: las de la carpeta de su asignatura (menos las clases) y
+    las notas índice de 04-Knowledge. None si la clase no va a ningún vault."""
+    if not activo() or not g["carpeta_vault"]:
+        return None
+    try:
+        base = carpeta(str(_sin_clases(g["carpeta_vault"])))
+    except config.ErrorBamboo:
+        return None
+    raiz = _raiz()
+    exportadas = {raiz / r for r in db.rutas_vault()}
+    notas = {r for r in base.rglob("*.md") if CARPETA_DE_CLASES not in r.relative_to(base).parts[:-1]
+             and not any(p.startswith(".") for p in r.relative_to(raiz).parts) and r not in exportadas}
+    notas |= {r for r in raiz.joinpath(CARPETA_CLASES).glob("*/*.md")
+              if r.stem == r.parent.name and r.parent.name not in NO_ENLAZAR}
+    notas = [r for r in notas if not ROMPE_ENLACES.search(r.stem)]
+    return sorted(notas, key=lambda r: (r.stem.lower(), str(r)))[:MAX_CANDIDATAS]
+
+
+def temas_locales(g: dict, notas: list[Path]) -> list[Path]:
+    """Sin Gemini: una nota sale si alguna palabra propia de su título aparece entera en el título o el resumen de la
+    clase. Las más acertadas primero (qué parte de sus palabras propias salen) y como mucho MAX_TEMAS."""
+    del_texto = set(_palabras(f"{g['titulo'] or ''} {g['resumen_md'] or ''}"))
+    de_la_asignatura = set(_palabras(g["asignatura"]))
+    puntuadas = []
+    for ruta in notas:
+        propias = {p for p in _palabras(ruta.stem) if len(p) >= 3 and not p.isdigit() and p not in GENERICAS
+                   and p not in de_la_asignatura and not re.fullmatch(r"ra\d+", p)}
+        salen = propias & del_texto
+        if salen:
+            puntuadas.append((-len(salen) / len(propias), -len(salen), ruta.stem.lower(), ruta))
+    return [p[-1] for p in sorted(puntuadas)[:MAX_TEMAS]]
+
+
+def temas_de_gemini(notas: list[Path], numeros: list) -> list[Path]:
+    """Los números que devuelve Gemini (desde 1), solo los que existen en la lista, sin repetir y con tope."""
+    elegidas = []
+    for n in numeros:
+        if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= len(notas) and notas[n - 1] not in elegidas:
+            elegidas.append(notas[n - 1])
+    return elegidas[:MAX_TEMAS]
+
+
+def guardar_temas(g: dict, notas: list[Path] | None, numeros: list | None) -> str | None:
+    """Lo que se guarda en 'enlaces_auto': las rutas elegidas (JSON), o None si la clase no va a ningún vault.
+    'numeros' son los de Gemini sobre 'notas'; sin ellos (no hubo Gemini) se aplica la regla local."""
+    if notas is None:
+        return None
+    elegidas = temas_de_gemini(notas, numeros) if numeros is not None else temas_locales(g, notas)
+    return json.dumps([str(r.relative_to(_raiz())) for r in elegidas], ensure_ascii=False)
+
+
+def _de_arriba(g: dict, indice: dict) -> list[Path]:
+    """La nota de cada carpeta por encima de las clases (ASIR, la asignatura), si existe y es única en el vault."""
+    raiz = _raiz()
+    por_nombre: dict[str, list[Path]] = {}
+    for rutas in indice.values():
+        for ruta in rutas:
+            if not NO_ENLAZAR & set(ruta.relative_to(raiz).parts[:-1]):
+                por_nombre.setdefault(_clave(ruta.stem), []).append(ruta)
+    unicas = (por_nombre.get(_clave(n), []) for n in _sin_clases(g["carpeta_vault"]).parts[1:])
+    return [u[0] for u in unicas if len(u) == 1]
+
+
+def _temas(g: dict) -> list[Path]:
+    """Los temas ya elegidos; si aún no (clase sin elegir), los de la regla local. Las notas que ya no existen se quitan."""
+    raiz = _raiz()
+    if g.get("enlaces_auto") is not None:
+        rutas = [raiz / r for r in json.loads(g["enlaces_auto"])]
+    else:
+        rutas = temas_locales(g, candidatas(g) or [])
+    return [r for r in rutas if r.is_file()]
+
+
 def enlaces_de(g: dict, indice: dict) -> tuple[list[str], list[str]]:
-    """Enlaces de la nota (del grupo, de la asignatura y a la clase anterior) y los que ya no se pueden resolver."""
-    lineas, fallos = [], []
+    """Enlaces de la nota y los que ya no se pueden resolver. En este orden: los manuales (del grupo y de la asignatura),
+    los automáticos (carpetas de arriba y temas) y la clase anterior. Nunca se repite una nota ni se crea ninguna."""
+    lineas, fallos, vistas = [], [], set()
+
+    def añadir(ruta: Path, anterior: bool = False) -> None:
+        if ruta not in vistas:
+            vistas.add(ruta)
+            lineas.append(i18n.t("- Clase anterior: {}", enlace(ruta, indice)) if anterior else f"- {enlace(ruta, indice)}")
+
     for texto in f"{g['enlaces_grupo'] or ''}\n{g['enlaces'] or ''}".splitlines():
         if not texto.strip():
             continue
         try:
-            linea = f"- {enlace(resolver(texto, indice), indice)}"
+            añadir(resolver(texto, indice))
         except config.ErrorBamboo as e:
             fallos.append(str(e))
-            continue
-        if linea not in lineas:
-            lineas.append(linea)
+    if g["carpeta_vault"]:
+        for ruta in [*_de_arriba(g, indice), *_temas(g)]:
+            try:
+                añadir(ruta)
+            except config.ErrorBamboo:
+                pass  # una nota de nombre imposible de enlazar: se omite sin ruido, no la puso Oleg
     anterior = db.clase_anterior(g)
     if anterior and (_raiz() / anterior["vault_path"]).is_file():
         try:
-            lineas.append(i18n.t("- Clase anterior: {}", enlace(_raiz() / anterior["vault_path"], indice)))
+            añadir(_raiz() / anterior["vault_path"], anterior=True)
         except config.ErrorBamboo as e:
             fallos.append(str(e))
     return lineas, fallos
+
+
+def nombres_enlazados(lineas: list[str]) -> list[str]:
+    """Los nombres de las notas de esas líneas, para decir a qué está enlazada la clase."""
+    return [m for linea in lineas for m in re.findall(r"\[\[(?:[^\]|]*\|)?([^\]]+)\]\]", linea)]
 
 
 def componer(g: dict, indice: dict) -> str:
@@ -273,6 +401,8 @@ def exportar(grabacion_id: int, nueva: bool = False) -> None:
     if not g["carpeta_vault"] or not activo() or not g["resumen_md"]:
         return
     indice = _indice()
+    if g["enlaces_auto"] is None:  # sin temas elegidos aún (clase anterior a esto): la regla local, y se guardan
+        g = {**g, "enlaces_auto": guardar_temas(g, candidatas(g), None)}
     if g["vault_path"] and not nueva:
         codigo, _ = estado(g)
         if codigo != "ok":
@@ -288,7 +418,8 @@ def exportar(grabacion_id: int, nueva: bool = False) -> None:
         indice[nombre.lower()] = [destino]
     texto = componer(g, indice)
     destino.write_text(texto, encoding="utf-8")
-    db.actualizar_grabacion(grabacion_id, vault_path=str(destino.relative_to(_raiz())), vault_hash=huella(texto))
+    db.actualizar_grabacion(grabacion_id, vault_path=str(destino.relative_to(_raiz())), vault_hash=huella(texto),
+                            enlaces_auto=g["enlaces_auto"])
 
 
 def sincronizar(grabacion_id: int) -> None:

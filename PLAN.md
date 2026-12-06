@@ -1298,3 +1298,43 @@ Ajustes → «Idioma del resumen» (Español / English), independiente del idiom
 
 **No probado con un modelo real:** que Gemini o Ollama sigan tan bien las reglas del prompt en inglés (sobre todo «no inventes
 avisos») con una clase entera. Conviene regenerar una clase con el ajuste en inglés y revisarla antes de la demo.
+
+
+### Enlaces automáticos en el vault y cabecera de la clase (2026-12-06)
+
+**Carpetas.** `MAX_NIVELES = 4` (cabe `04-Knowledge/ASIR/Implantacion Web/Clases`). En los ajustes de una asignatura sin
+carpeta se **propone** (preseleccionada, sin guardar hasta «Guardar cambios») la carpeta `…/<asignatura>/Clases` cuyo nombre
+coincida sin tildes ni mayúsculas, si hay una sola; si no, la carpeta que se llama igual. No se asigna sola al crear la
+asignatura: «Nueva asignatura» ya lleva a sus ajustes, donde sale propuesta. No se ha tocado la carpeta de ninguna asignatura
+de la base real.
+
+**Enlaces automáticos** (`vault.py`; ninguno crea notas, todos pasan por `enlace()`, que usa `[[ruta|nombre]]` si el nombre se repite):
+- *Carpetas de arriba:* por cada carpeta entre `04-Knowledge` y `Clases` (ASIR, la asignatura) se enlaza la nota que se llame
+  igual (sin tildes ni mayúsculas) si existe y es única en el vault; no cuentan `00-Core`, `06-Journal` ni los chats.
+- *Temas:* candidatas = notas de la carpeta de la asignatura y sus subcarpetas (sin `Clases` ni las notas que Bamboo ya exportó)
+  más las notas índice de `04-Knowledge` (`Programming/Programming.md`…), hasta 150.
+  - Con Gemini: la lista numerada va en la misma petición (campo nuevo `temas`, como máximo 5, vacío vale); los números se
+    validan. Si Gemini no contesta ese campo, vale la regla local.
+  - Sin Gemini: se enlaza una candidata si alguna palabra propia de su título (≥3 letras, no número, no genérica, no del
+    nombre de la asignatura) aparece como palabra entera en el título o el resumen. Se ordenan por la parte de palabras propias que
+    salen y como mucho 5. La lista de genéricas está en `vault.GENERICAS`.
+- Se conservan los manuales («Enlazar con», grupo) y la clase anterior; sin duplicados. Orden: manuales, carpetas de arriba, temas, clase anterior.
+- Migración 011: `grabaciones.enlaces_auto` (JSON con las rutas elegidas). Se rellena al hacer el resumen; si está vacío
+  (clase anterior a esto, o sin carpeta entonces) se elige con la regla local al exportar y se guarda. Así la nota se rehace igual.
+  Una nota elegida que luego desaparece se omite.
+- La vista de clase dice «Enlazada con: …» en el bloque de Obsidian; los ajustes de la asignatura explican qué se enlaza solo y
+  «Enlazar con» queda como «(extra)».
+
+**Cabecera de la clase.** Lápiz pequeño junto al título (abre el cuadro de edición, que cuelga del conjunto para no salirse en
+el móvil); un solo menú «Rehacer ▾» con «Regenerar resumen» (o «Reintentar» si no está lista) y «Volver a transcribir»;
+«Descargar .md» solo con el icono, más pequeño y con `title` y `aria-label`. «Quitar ruido» y «Borrar» siguen como estaban.
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D116 | 2026-12-06 | La carpeta `Clases` se propone en los ajustes pero no se asigna sola | Oleg decide qué se guarda en su vault; así se ve antes de crear nada |
+| D117 | 2026-12-06 | Enlaces automáticos solo a notas que existen y únicas; nunca se crea una nota | para no llenar el vault de conexiones vacías |
+| D118 | 2026-12-06 | Temas elegidos por Gemini en la misma petición, con regla local de respaldo, y guardados por clase | sin peticiones extra, y la nota se rehace igual aunque cambie el vault |
+| D119 | 2026-12-06 | La regla local puntúa por la parte de palabras propias que salen, con tope de 5 | evita que «Windows» o «Linux» enlacen medio vault |
+
+**No probado con un vault real ni con Gemini de verdad:** cuántos enlaces buenos y cuántos sobrantes salen. Conviene exportar
+una clase y mirar su bloque «Notas relacionadas»; si sobran, se afina `GENERICAS` o el tope.

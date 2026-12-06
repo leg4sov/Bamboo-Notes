@@ -134,13 +134,19 @@ def _vocabulario(vocabulario: str, idioma: str) -> str:
         return vocabulario.strip() or i18n.t("(ninguno indicado)")
 
 
+def _lista_de_temas(temas: list[str], idioma: str) -> str:
+    """Las notas candidatas, una por línea y numeradas desde 1 (Gemini contesta con esos números)."""
+    with i18n.como(idioma):
+        return "\n".join(f"{n}. {t}" for n, t in enumerate(temas, 1)) or i18n.t("(ninguna)")
+
+
 def con_gemini(segmentos: list[dict], hablantes: dict, asignatura: str, vocabulario: str, ajustes: dict,
-               idioma: str = "es") -> dict:
+               idioma: str = "es", temas: list[str] | None = None) -> dict:
     """Corrección, título y resumen en una sola petición (gasta una del cupo). Frase a frase, con su id, para poder
     devolver cada corrección a su sitio. Las reglas del resumen son las mismas de prompts/resumen.txt."""
     lineas = (f"#{s['id']} [{mmss(s['inicio_s'])}] {_quien(hablantes[s['hablante_id']], idioma)}: {s['texto']}"
               for s in segmentos)
-    prompt = _prompt("gemini", idioma, asignatura=asignatura) + "\n" + _prompt(
+    prompt = _prompt("gemini", idioma, asignatura=asignatura, temas=_lista_de_temas(temas or [], idioma)) + "\n" + _prompt(
         "resumen", idioma, vocabulario=_vocabulario(vocabulario, idioma), transcripcion="\n".join(lineas))
     r = gemini.generar(prompt, ajustes)
     return {**r, "resumen": quitar_secciones_vacias(r["resumen"]), "titulo": limpiar_titulo(r["titulo"], idioma)}

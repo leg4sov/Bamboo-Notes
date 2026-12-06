@@ -449,6 +449,22 @@ a.tarjeta:hover :is(.icono, .chip:not(.mal)) { background: var(--superficie); }
 .voces [aria-current] { background: color-mix(in srgb, var(--color) 18%, transparent); font-weight: 650; }
 .voces [aria-current]::after { content: "✓"; margin-left: auto; padding-left: .6rem; color: var(--color); }
 
+/* El título con su lápiz: el cuadro de edición cuelga del conjunto, no del lápiz, para no salirse de la pantalla. */
+.titulo-clase { position: relative; display: flex; align-items: center; gap: .4rem; }
+.titulo-clase h1 { margin: 0; }
+.titulo-clase .desplegable { position: static; flex: none; }
+.titulo-clase .caja { top: 100%; left: 0; width: min(30rem, 100%); min-width: 0; box-sizing: border-box; }
+.lapiz { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; color: var(--texto-2); cursor: pointer; }
+.lapiz:hover, .desplegable[open] > .lapiz { background: var(--suave); color: var(--titulo); }
+.lapiz svg { width: 1.05rem; height: 1.05rem; }
+/* "Rehacer ▾": un solo botón con las acciones que vuelven a generar cosas. */
+.secundaria .flecha { width: 1rem; height: 1rem; margin-left: -.1rem; color: var(--texto-2); }
+.desplegable[open] > summary .flecha { transform: rotate(180deg); }
+.voces.rehacer { right: auto; left: 0; }
+.rehacer form { margin: 0; }
+.rehacer button { width: 100%; white-space: nowrap; }
+.rehacer button svg { flex: none; width: 1.15rem; height: 1.15rem; color: var(--bambu-fuerte); }
+.secundaria.compacto { width: 2.5rem; min-height: 2.5rem; padding: 0; }
 .en-linea { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 0; }
 .en-linea > input { flex: 1 1 10rem; width: auto; min-height: 2.75rem; padding-block: .4rem; }
 .secundaria { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.75rem; padding: .4rem 1rem; border: 1px solid var(--borde); border-radius: .75rem; background: var(--superficie); color: var(--titulo); font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }

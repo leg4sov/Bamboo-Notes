@@ -153,6 +153,12 @@ def clase_anterior(g: dict) -> dict | None:
     return dict(fila) if fila else None
 
 
+def rutas_vault() -> list[str]:
+    """Las notas de clase que Bamboo ya ha dejado en el vault."""
+    with conectar() as con:
+        return [f[0] for f in con.execute("SELECT vault_path FROM grabaciones WHERE vault_path IS NOT NULL")]
+
+
 def borrar_grabacion(id_: int) -> None:
     """Sus hablantes y segmentos se van con ella (ON DELETE CASCADE)."""
     with conectar() as con:

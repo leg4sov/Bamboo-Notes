@@ -465,12 +465,13 @@ def _ruido(segmentos: list[dict], voces: dict) -> dict | None:
 
 def _estado_vault(g: dict) -> dict:
     codigo, texto = vault.estado(g)
-    fallos = vault.enlaces_de(g, vault._indice())[1] if codigo in ("ok", "pendiente") else []
+    lineas, fallos = vault.enlaces_de(g, vault._indice()) if codigo in ("ok", "pendiente") else ([], [])
     abrir = ""
     if codigo == "ok":  # abre la nota en Obsidian (en el PC)
         abrir = "obsidian://open?" + urlencode({"vault": config.VAULT_DIR.name, "file": g["vault_path"]},
                                                quote_via=quote)
-    return {"codigo": codigo, "texto": i18n.t(texto), "fallos": [i18n.t(f) for f in fallos], "abrir": abrir}
+    return {"codigo": codigo, "texto": i18n.t(texto), "fallos": [i18n.t(f) for f in fallos], "abrir": abrir,
+            "enlazadas": vault.nombres_enlazados(lineas)}
 
 
 @app.get("/api/grabacion/{id_}/estado")
@@ -802,8 +803,11 @@ def _pagina_asignatura(request: Request, a: dict, error: str = "", guardado: boo
         carpetas, padres = vault.carpetas(), vault.padres()
         perdida = [(a["carpeta_vault"], i18n.t("{} (ya no está disponible)", a["carpeta_vault"]))] \
             if a["carpeta_vault"] and a["carpeta_vault"] not in carpetas else []
+        sugerida = None if a["carpeta_vault"] else vault.sugerida(a["nombre"])  # solo se propone: se guarda al pulsar Guardar
         opciones["carpeta"] = [("", i18n.t("No guardar en Obsidian")), *perdida,
                                *((c, vault.etiqueta_carpeta(c)) for c in carpetas), ("nueva", i18n.t("+ Carpeta nueva…"))]
+        opciones["carpeta_actual"] = sugerida or a["carpeta_vault"]
+        opciones["sugerida"] = sugerida
         opciones["padre"] = [(c, vault.etiqueta_carpeta(c)) for c in padres]
         del_grupo = f"{vault.CARPETA_CLASES}/{a['grupo']}"  # la carpeta nueva va, si existe, en la de su grupo
         opciones["padre_defecto"] = del_grupo if del_grupo in padres else padres[0]
