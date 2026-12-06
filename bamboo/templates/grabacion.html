@@ -26,7 +26,7 @@
     </form>
     {% endif %}
     {% if g.estado == "listo" %}
-    <form method="post" action="/grabacion/{{ g.id }}/regenerar" data-confirmar="Se rehará el resumen con las voces y frases actuales{% if g.titulo_auto %} (y el título){% endif %}. ¿Seguir?">
+    <form method="post" action="/grabacion/{{ g.id }}/regenerar" data-confirmar="Se rehará el resumen con las voces y frases actuales{% if g.titulo_auto %} (y el título){% endif %}.{% if gemini_activo %} Gemini corregirá además las palabras mal transcritas y arreglará algún cambio de voz: lo que hayas corregido a mano no lo toca, y cada frase puede volver al original.{% endif %} ¿Seguir?">
       <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Regenerar resumen</button>
     </form>
     {% else %}
@@ -99,6 +99,15 @@
 </nav>
 
 <section class="panel resumen" id="panel-resumen">
+  {% if g.resumen_aviso and g.estado == "listo" %}
+  <div class="aviso mal" role="status">No se pudo corregir ni resumir con Google ({{ g.resumen_aviso }}); resumen hecho en local.</div>
+  {% if gemini_activo %}
+  <form method="post" action="/grabacion/{{ g.id }}/regenerar">
+    <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Reintentar con Google</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  {% if resumen and g.resumen_origen %}<p class="ayuda">Resumen hecho {{ "con Google Gemini" if g.resumen_origen.startswith("gemini:") else "en este PC con Ollama" }} ({{ g.resumen_origen.partition(":")[2] }}).{% if corregidas %} Gemini cambió {{ corregidas }} {{ "frase" if corregidas == 1 else "frases" }} (texto o voz): llevan un punto en la transcripción.{% endif %}</p>{% endif %}
   {% if resumen %}{{ resumen | safe }}{% else %}<p class="secundario">Todavía no hay resumen.</p>{% endif %}
 </section>
 
@@ -123,15 +132,17 @@
   {% endif %}
     {% for s in t.segmentos %}
     <div class="segmento" id="s{{ s.id }}">
-      <button type="button" class="frase" data-t="{{ s.inicio_s }}" data-fin="{{ s.fin_s }}"><span class="tiempo">{{ s.inicio_s | mmss }}</span><span>{{ s.texto }}</span></button>
+      <button type="button" class="frase" data-t="{{ s.inicio_s }}" data-fin="{{ s.fin_s }}"><span class="tiempo">{{ s.inicio_s | mmss }}</span><span>{{ s.texto }}{% if s.marca %}<span class="corregida" title="{{ s.marca }}"><span class="solo-lector">(cambiada por Gemini)</span></span>{% endif %}</span></button>
       {% if not en_marcha %}
       <details class="corregir">
         <summary aria-label="Corregir el texto de la frase de {{ s.inicio_s | mmss }}" title="Corregir texto"></summary>
         <form method="post" action="/segmento/{{ s.id }}">
           <textarea name="texto" rows="3" maxlength="{{ MAX_TEXTO }}" required aria-label="Texto de la frase">{{ s.texto }}</textarea>
+          {% if s.texto_original %}<p class="ayuda">Original: «{{ s.texto_original }}»</p>{% endif %}{% if s.voz_original %}<p class="ayuda">Voz original: {{ s.voz_original }}</p>{% endif %}
           <div class="acciones">
             <button class="secundaria principal">Guardar</button>
             <button type="reset" class="secundaria" data-cancelar>Cancelar</button>
+            {% if s.texto_original or s.voz_original %}<button class="secundaria" formaction="/segmento/{{ s.id }}/original" formnovalidate><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></svg>Volver al original</button>{% endif %}
             <button class="secundaria peligro" formaction="/segmento/{{ s.id }}/borrar" formnovalidate data-confirmar="Se eliminará esta frase. No se puede deshacer. ¿Eliminar?" aria-label="Eliminar la frase de {{ s.inicio_s | mmss }}" title="Eliminar la frase"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
             {% if voces | length > 1 %}
             <details class="desplegable a-la-derecha">

@@ -6,6 +6,9 @@ uv run uvicorn bamboo.web:app --host 0.0.0.0 --port 8001      (un solo worker y 
 import asyncio
 import hashlib
 import hmac
+import ipaddress
+import json
+import re
 import uuid
 from contextlib import asynccontextmanager
 from collections import Counter
@@ -22,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from markdown_it import MarkdownIt
 from starlette.requests import ClientDisconnect
 
-from bamboo import config, db, notes, pipeline, speakers, vault, worker
+from bamboo import config, db, gemini, notes, pipeline, speakers, vault, worker
 
 AQUI = Path(__file__).resolve().parent
 COOKIE = "bamboo_sesion"
@@ -32,7 +35,7 @@ MAX_VOCABULARIO = 500  # Whisper solo usa unas 220 palabras de pista
 DURACION_SESION_S = 365 * 24 * 3600
 MAX_FORM_BYTES = 10_000
 MAX_NOMBRE = 60
-MAX_TEXTO = 1500  # de una frase corregida a mano; cabe de sobra en MAX_FORM_BYTES
+MAX_TEXTO = config.MAX_TEXTO  # cabe de sobra en MAX_FORM_BYTES
 ROLES = {"profesor": "Profesor", "alumno": "Alumno", "otro": "Otro"}
 # Colores que se pueden elegir para una voz. Cada uno es una variable de style.css, con su versión clara y oscura.
 COLORES = {"bambu": "Verde bambú", "turquesa": "Turquesa", "pizarra": "Azul pizarra", "anil": "Añil",
@@ -282,10 +285,92 @@ def crear_asignatura(form: dict = Depends(_leer_form)):
     return RedirectResponse(f"/asignatura/{db.asignatura(nombre)['id']}", status_code=303)
 
 
+# --- Ajustes generales: corregir y resumir con Google Gemini ---------------------------------------------
+SOLO_PC = ("Las claves solo se escriben desde el propio PC: abre http://localhost:8001/ajustes en él. Desde otro "
+           "aparato viajarían sin cifrar por la red.")
+
+
+def _es_este_pc(request: Request) -> bool:
+    try:
+        return ipaddress.ip_address(request.client.host).is_loopback
+    except (AttributeError, ValueError):
+        return False
+
+
+def _pagina_ajustes(request: Request, mensaje: str = "", error: str = "", codigo: int = 200):
+    """A la plantilla solo le llega si cada clave está guardada: la clave nunca vuelve al navegador."""
+    a = db.ajustes()
+    respuesta = _pagina(
+        request, "ajustes.html", "ajustes", mensaje=mensaje, error=error, local=_es_este_pc(request),
+        activo=bool(a.get("gemini_activo")), modelo=a.get("gemini_modelo", ""),
+        modelos=[(m, m) for m in json.loads(a.get("gemini_modelos", "[]"))],
+        claves=[{"n": c[-1], "nombre": nombre, "guardada": c in a} for c, nombre in gemini.CLAVES.items()])
+    respuesta.status_code = codigo
+    return respuesta
+
+
 @app.get("/ajustes")
-def ajustes(request: Request):
-    """Ajustes generales: de momento, vacía."""
-    return _pagina(request, "ajustes.html", "ajustes")
+def ajustes(request: Request, guardado: str = ""):
+    return _pagina_ajustes(request, mensaje="Guardado." if guardado else "")
+
+
+def _probar_clave(cual: str) -> str:
+    """Pide la lista de modelos con esa clave, la guarda para el menú y devuelve el mensaje. Fallo si no vale."""
+    a = db.ajustes()
+    nombres = gemini.modelos(a[cual])
+    elegido = a.get("gemini_modelo")
+    db.guardar_ajustes({"gemini_modelos": json.dumps(nombres),
+                        "gemini_modelo": elegido if elegido in nombres else gemini.modelo_por_defecto(nombres)})
+    return f"Clave {gemini.CLAVES[cual]} válida (esto no asegura que le quede cupo)."
+
+
+def _cual(form: dict) -> str:
+    cual = f"gemini_clave_{form.get('cual', '')}"
+    if cual not in gemini.CLAVES:
+        raise config.ErrorBamboo("Esa clave no existe.")
+    return cual
+
+
+@app.post("/ajustes/gemini")
+def guardar_gemini(request: Request, form: dict = Depends(_leer_form)):
+    nuevas = {c: form.get(f"clave{c[-1]}", "").strip() for c in gemini.CLAVES}
+    nuevas = {c: v for c, v in nuevas.items() if v}  # un campo vacío deja la que hubiera
+    if nuevas and not _es_este_pc(request):
+        return _pagina_ajustes(request, error=SOLO_PC, codigo=403)
+    # Solo caracteres que caben en una cabecera; el formato de las claves cambia, no se comprueba.
+    if any(not re.fullmatch(r"[!-~]{1,500}", v) for v in nuevas.values()):
+        return _pagina_ajustes(request, error="La clave tiene espacios o caracteres raros: cópiala otra vez.",
+                               codigo=400)
+    cambios = {"gemini_activo": "1" if form.get("usar") == "si" else "", **nuevas}
+    if form.get("modelo") in json.loads(db.ajustes().get("gemini_modelos", "[]")):
+        cambios["gemini_modelo"] = form["modelo"]
+    db.guardar_ajustes(cambios)
+    if not nuevas:
+        return RedirectResponse("/ajustes?guardado=1", status_code=303)
+    mensajes, fallos = [], []
+    for cual in nuevas:  # una clave recién escrita se prueba sola, y así aparece el menú de modelos
+        try:
+            mensajes.append(_probar_clave(cual))
+        except gemini.Fallo as e:
+            fallos.append(f"Clave {gemini.CLAVES[cual]} guardada, pero no se ha podido comprobar: {e}.")
+    return _pagina_ajustes(request, mensaje=" ".join(["Guardado.", *mensajes]), error=" ".join(fallos))
+
+
+@app.post("/ajustes/gemini/probar")
+def probar_gemini(request: Request, form: dict = Depends(_leer_form)):
+    cual = _cual(form)
+    if cual not in db.ajustes():
+        raise config.ErrorBamboo("No hay ninguna clave guardada ahí.")
+    try:
+        return _pagina_ajustes(request, mensaje=_probar_clave(cual))
+    except gemini.Fallo as e:
+        return _pagina_ajustes(request, error=f"La clave {gemini.CLAVES[cual]} no ha funcionado: {e}.")
+
+
+@app.post("/ajustes/gemini/quitar")
+def quitar_gemini(form: dict = Depends(_leer_form)):
+    db.guardar_ajustes({_cual(form): ""})
+    return RedirectResponse("/ajustes?guardado=1", status_code=303)
 
 
 def _grabacion(id_: int) -> dict:
@@ -308,6 +393,7 @@ def ver_grabacion(request: Request, id_: int):
             "tono": speakers.tono(h),
             "muestra": [[s["inicio_s"], s["fin_s"]] for s in speakers.fragmentos_muestra(segmentos, h["id"])]}
     roles = {i: h["rol"] for i, h in voces.items()}
+    speakers.anotar(segmentos, voces)
     turnos = speakers.agrupar_turnos(segmentos)
     profesores = [h for h in voces.values() if h["rol"] == "profesor"]
     # El aviso propone unir con el profesor que más habla; sin profesor no hay con quién.
@@ -321,7 +407,9 @@ def ver_grabacion(request: Request, id_: int):
                    ruido=_ruido(segmentos, voces) if g["estado"] == "listo" else None,
                    resumen=_markdown.render(g["resumen_md"]) if g["resumen_md"] else "",
                    idioma=config.IDIOMAS.get(g["idioma"], g["idioma"]), en_marcha=en_marcha,
-                   posicion=worker.posicion(id_), vault=_estado_vault(g))
+                   posicion=worker.posicion(id_), vault=_estado_vault(g),
+                   gemini_activo="gemini_activo" in db.ajustes(),
+                   corregidas=sum(bool(s["marca"]) for s in segmentos))
 
 
 def _ruido(segmentos: list[dict], voces: dict) -> dict | None:
@@ -499,6 +587,16 @@ def editar_segmento(id_: int, form: dict = Depends(_leer_form)):
     if "hablante_id" in form:  # primero: si el hablante no vale, no se guarda nada
         db.cambiar_hablante_segmento(seg, _numero(form["hablante_id"]))
     db.editar_texto(id_, texto)
+    return _tras_editar(g, f"#s{id_}")
+
+
+@app.post("/segmento/{id_}/original")
+def volver_al_original(id_: int):
+    """Deshace los cambios de texto y de voz de una frase, sean de Gemini o a mano."""
+    seg = _segmento(id_)
+    g = _editable(seg["grabacion_id"])
+    if not db.volver_al_original(id_):
+        raise config.ErrorBamboo("Esa frase está como la oyó Whisper.")
     return _tras_editar(g, f"#s{id_}")
 
 

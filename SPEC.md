@@ -16,6 +16,8 @@ pero se muestran plegadas.
 ## 2. Restricciones (no negociables)
 
 - **Coste cero**: nada de APIs de pago ni servicios en la nube. Todo local.
+  Excepción opcional aprobada por Oleg el 2026-12-05: la **corrección, algún arreglo de cambios de voz y el resumen** pueden hacerse con la API de
+  Google Gemini (apagada por defecto; ver PLAN.md, D90 y D102).
 - **Hardware**: ASUS V16, Fedora (GNOME), Intel Core 7 240H, 16 GB RAM,
   **NVIDIA RTX 5060 Laptop con 8 GB de VRAM** (arquitectura Blackwell), CUDA ya instalado.
 - **8 GB de VRAM van justos**: los modelos se cargan **de uno en uno** y se liberan al terminar
@@ -36,7 +38,7 @@ pero se muestran plegadas.
 | Cola | Un único hilo de trabajo con `queue.Queue`: procesa **un audio a la vez** (la GPU es una) |
 | Conversión de audio | `ffmpeg` → WAV mono 16 kHz |
 | Transcripción + hablantes | WhisperX (faster-whisper `large-v3-turbo` + pyannote). Token de Hugging Face en `.env` |
-| Resumen | Ollama local (API en `localhost:11434`) |
+| Resumen | Ollama local (API en `localhost:11434`); opcional, Google Gemini (PLAN.md, D90) |
 
 Puntos a verificar en la Fase 0:
 - PyTorch debe ser una build con CUDA 12.8+ que soporte la RTX 50 (Blackwell, sm_120).

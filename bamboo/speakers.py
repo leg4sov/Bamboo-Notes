@@ -4,7 +4,7 @@ import re
 import unicodedata
 from itertools import groupby
 
-from bamboo.config import PALETA
+from bamboo.config import MAX_TEXTO, PALETA
 
 DESCONOCIDO = "DESCONOCIDO"
 PLEGAR_SI_TURNO_MENOS_DE_S = 20
@@ -12,6 +12,7 @@ AVISO_TURNO_DESDE_S = 20
 AVISO_TOTAL_MAS_DE_S = 60
 MUESTRA_N_FRAGMENTOS = 3  # los que suenan cada vez (el mismo número está en grabacion.js y grabacion.html)
 MUESTRA_MAX_FRAGMENTOS = 12
+HOLGURA_CORRECCION = 4  # caracteres
 # Voz por palabra: un tramo de una sola palabra tan corto no es un cambio de voz, y el corte se lleva a la
 # puntuación que haya a esta distancia (los tiempos de las palabras no son exactos).
 TRAMO_CORTO_PALABRAS = 2
@@ -275,6 +276,128 @@ def fragmentos_muestra(segmentos: list[dict], hablante_id) -> list[dict]:
                      reverse=True)[:MUESTRA_MAX_FRAGMENTOS]
     n = MUESTRA_N_FRAGMENTOS
     return [s for i in range(0, len(mejores), n) for s in sorted(mejores[i:i + n], key=lambda s: s["inicio_s"])]
+
+
+def correcciones_validas(segmentos: list[dict], propuestas: list) -> dict[int, str]:
+    """De lo que propone Gemini, {id: texto nuevo} que se puede aplicar.
+
+    Solo frases que se le enviaron y no se hayan corregido a mano, y solo cambios que parezcan arreglar palabras: si
+    la longitud se va a menos de la mitad o a más del doble (con un margen para las muy cortas), no se acepta.
+    """
+    enviadas = {s["id"]: s for s in segmentos}
+    buenas: dict[int, str] = {}
+    for p in propuestas:
+        try:
+            id_, texto = int(p["id"]), " ".join(p["texto"].split())
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        original = enviadas.get(id_)
+        if id_ in buenas or not original or original.get("corregida") == "mano":
+            continue
+        antes = original.get("texto_whisper") or original["texto"]  # que no se aleje un poco más en cada pasada
+        if texto and texto != original["texto"] and len(texto) <= MAX_TEXTO and \
+                len(antes) / 2 - HOLGURA_CORRECCION <= len(texto) <= len(antes) * 2 + HOLGURA_CORRECCION:
+            buenas[id_] = texto
+    return buenas
+
+
+# Límites de lo que Gemini puede cambiar de voz: solo remiendos en el cambio de turno, nunca reorganizar la clase.
+MAX_PALABRAS_VOZ, MAX_DURACION_VOZ_S = 8, 4.0
+MAX_PALABRAS_MOVER, MAX_HUECO_S = 4, 3.0
+
+
+def _al_lado(todos: list[dict], pos: dict, id_: int, otro: int) -> str | None:
+    """'antes' o 'despues' si 'otro' es la frase de justo al lado de 'id_' en toda la grabación (una dudosa de por medio
+    las separa: Gemini no la vio) y casi sin hueco entre las dos. Si no, None."""
+    if id_ not in pos or otro not in pos:
+        return None
+    a, b = todos[pos[id_]], todos[pos[otro]]
+    if a.get("dudosa") or b.get("dudosa"):
+        return None
+    if pos[otro] == pos[id_] - 1 and a["inicio_s"] - b["fin_s"] <= MAX_HUECO_S:
+        return "antes"
+    if pos[otro] == pos[id_] + 1 and b["inicio_s"] - a["fin_s"] <= MAX_HUECO_S:
+        return "despues"
+    return None
+
+
+def _enteros(p: dict, *campos: str) -> list[int] | None:
+    try:
+        return [int(p[c]) for c in campos]
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def voces_validas(todos: list[dict], propuestas: list, excluir: set = frozenset()) -> dict[int, int]:
+    """{id de frase: voz nueva} que se puede aplicar. 'todos': todas las frases de la grabación, en orden.
+
+    Solo frases cortas, pegadas a la de al lado y que tomen su voz (nunca se crean voces). No se tocan las que ya
+    cambió alguien (tú o Gemini en otra pasada) ni las corregidas a mano. Y una frase que cede su voz no cambia a la vez."""
+    pos = {s["id"]: i for i, s in enumerate(todos)}
+    nuevas: dict[int, int] = {}
+    donantes: set = set()
+    for p in propuestas:
+        ids = _enteros(p, "id", "voz_de") if isinstance(p, dict) else None
+        if not ids or ids[0] not in pos or ids[0] in nuevas or ids[0] in donantes or ids[1] in nuevas \
+                or ids[0] in excluir:
+            continue
+        s = todos[pos[ids[0]]]
+        if s.get("corregida") == "mano" or s.get("voz_a_mano") or s.get("hablante_whisper") is not None:
+            continue
+        if len(s["texto"].split()) > MAX_PALABRAS_VOZ or s["fin_s"] - s["inicio_s"] >= MAX_DURACION_VOZ_S:
+            continue
+        if not _al_lado(todos, pos, ids[0], ids[1]) or todos[pos[ids[1]]]["hablante_id"] == s["hablante_id"]:
+            continue
+        nuevas[ids[0]] = todos[pos[ids[1]]]["hablante_id"]
+        donantes.add(ids[1])
+    return nuevas
+
+
+def movimientos_validos(todos: list[dict], propuestas: list, ocupadas: set = frozenset()) -> dict[int, tuple]:
+    """{id de frase: (texto nuevo, id de la otra frase)}, con las dos frases de cada movimiento.
+
+    De 1 a 4 palabras entre frases vecinas de distinta voz; la de origen se queda con alguna palabra. Las primeras
+    palabras van al final de la frase de antes y las últimas al principio de la de después. No se tocan los tiempos."""
+    pos = {s["id"]: i for i, s in enumerate(todos)}
+    hechos: dict[int, tuple] = {}
+    for p in propuestas:
+        ids = _enteros(p, "id", "palabras", "a") if isinstance(p, dict) else None
+        if not ids:
+            continue
+        id_, n, a = ids
+        if id_ not in pos or a not in pos or {id_, a} & (hechos.keys() | ocupadas):
+            continue
+        origen, destino = todos[pos[id_]], todos[pos[a]]
+        if any(x.get("corregida") == "mano" or x.get("voz_a_mano") or x.get("movida_con") is not None
+               for x in (origen, destino)):
+            continue
+        lado, palabras = _al_lado(todos, pos, id_, a), origen["texto"].split()
+        if not lado or origen["hablante_id"] == destino["hablante_id"] or not 1 <= n <= MAX_PALABRAS_MOVER \
+                or n >= len(palabras):
+            continue
+        if lado == "antes":
+            resto, texto = palabras[n:], destino["texto"].split() + palabras[:n]
+        else:
+            resto, texto = palabras[:-n], palabras[-n:] + destino["texto"].split()
+        if len(" ".join(texto)) <= MAX_TEXTO:
+            hechos[id_], hechos[a] = (" ".join(resto), a), (" ".join(texto), id_)
+    return hechos
+
+
+def anotar(segmentos: list[dict], voces: dict) -> None:
+    """Añade a cada frase lo que se puede deshacer ('texto_original', 'voz_original') y la 'marca' de lo que cambió
+    Gemini. Frase, texto y voz de antes, si todavía existen."""
+    por_id = {s["id"]: s for s in segmentos}
+    for s in segmentos:
+        par = por_id.get(s.get("movida_con"))
+        original, voz = s.get("texto_whisper"), s.get("hablante_whisper")
+        cambiado = original is not None and original != s["texto"]
+        # Si el otro lado de un movimiento se editó a mano, deshacer este texto repetiría palabras.
+        s["texto_original"] = original if cambiado and not (par and par.get("corregida") == "mano") else None
+        s["voz_original"] = voces[voz]["nombre"] if voz in voces and voz != s["hablante_id"] else None
+        s["marca"] = " · ".join(filter(None, [
+            cambiado and s.get("corregida") == "gemini" and f"Corregida por Gemini. Original: {original}",
+            s["voz_original"] and not s.get("voz_a_mano") and f"Voz cambiada por Gemini; antes: {s['voz_original']}"]))
 
 
 def mmss(segundos: float) -> str:

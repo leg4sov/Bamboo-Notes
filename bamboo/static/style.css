@@ -426,6 +426,7 @@ a.tarjeta:hover :is(.icono, .chip:not(.mal)) { background: var(--superficie); }
 /* El segundo, discreto: lo importante es el texto. Cifras del mismo ancho para que queden en columna. */
 .tiempo { flex: none; min-width: 2.7rem; color: var(--texto-2); font-size: .78rem; font-variant-numeric: tabular-nums; }
 .frase.sonando .tiempo { color: var(--texto); }
+.corregida { display: inline-block; width: .45rem; height: .45rem; margin-left: .4rem; border-radius: 50%; background: var(--bambu-fuerte); vertical-align: middle; }
 
 /* El lápiz queda arriba a la derecha de la frase; al abrirlo, el editor sale debajo. */
 .corregir > summary { position: absolute; top: .2rem; right: .2rem; display: grid; place-items: center; width: 2.4rem; height: 2.4rem; border-radius: .6rem; color: var(--texto-2); list-style: none; cursor: pointer; }
@@ -638,7 +639,9 @@ h1 .punto { vertical-align: middle; }
 .nueva-asignatura > summary::-webkit-details-marker { display: none; }
 .nueva-asignatura .caja { right: 0; min-width: min(24rem, 85vw); }
 .nueva-asignatura .boton svg { width: 1.2rem; height: 1.2rem; }
-.vacio-ajustes { margin-top: 1.5rem; }
+.clave-guardada { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.bloque .roles { align-self: flex-start; }
+.panel.resumen > .aviso + form { margin-top: .7rem; }
 
 /* --- Barra lateral plegable (PC): plegada por defecto, solo iconos ---------- */
 .cabecera-lateral { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }

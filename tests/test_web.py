@@ -19,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import uvicorn  # noqa: E402
 
-from bamboo import config, db, notes, pipeline, speakers, web, worker  # noqa: E402
-from test_logica import datos_temporales, silencio  # noqa: E402
+from bamboo import config, db, gemini, notes, pipeline, speakers, web, worker  # noqa: E402
+from test_logica import datos_temporales, error_http, google_falso, silencio  # noqa: E402
 
 CLAVE = "prueba-ñ-" + secrets.token_hex(4)  # inventada para la prueba; con ñ a propósito
 LIMITE = 100_000
@@ -268,6 +268,7 @@ def probar_panel(puerto, sesion):
 
     probar_fase41(ver, enviar)
     probar_aviso_y_retranscribir(ver, enviar)
+    probar_gemini(puerto, sesion, ver, enviar)
     probar_fase4(puerto, sesion, ver, enviar)
 
 
@@ -394,6 +395,106 @@ def probar_aviso_y_retranscribir(ver, enviar):
     assert enviar(f"/asignatura/{g['asignatura_id']}/borrar")[0] == 303
 
 
+def probar_gemini(puerto, sesion, ver, enviar):
+    """Ajustes de Gemini: la clave solo se escribe desde este PC y no vuelve a salir; aviso y reintento en la clase."""
+    clave = "clave-falsa-" + secrets.token_hex(8)
+    # uvicorn toma la IP de X-Forwarded-For solo si quien conecta es 127.0.0.1: así se finge otro aparato
+    lejos = {**sesion, "Content-Type": "application/x-www-form-urlencoded", "X-Forwarded-For": "192.168.1.50"}
+    lista = {"models": [{"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-9-pro", "supportedGenerationMethods": ["generateContent"]}]}
+    for ip, local in (("127.0.0.1", True), ("::1", True), ("127.5.5.5", True), ("192.168.1.5", False),
+                      ("100.64.0.1", False), ("no-es-ip", False)):
+        assert web._es_este_pc(type("P", (), {"client": type("C", (), {"host": ip})})) is local, ip
+    vistas = []
+
+    def mirar(respuesta):
+        vistas.append(respuesta[2] if len(respuesta) == 3 else respuesta[1])
+        return respuesta
+
+    assert 'type="password"' in mirar(ver("/ajustes"))[2]
+    desde_fuera = pedir(puerto, "GET", "/ajustes", cabeceras=lejos)[2]
+    assert 'type="password"' not in desde_fuera and "localhost:8001/ajustes" in desde_fuera
+    r = mirar(pedir(puerto, "POST", "/ajustes/gemini", urlencode({"usar": "si", "clave1": clave}), lejos))
+    assert r[0] == 403 and db.ajustes() == {}
+    assert enviar("/ajustes/gemini", usar="si", clave1="con espacios")[0] == 400 and db.ajustes() == {}
+
+    with google_falso(lista):
+        r = mirar(pedir(puerto, "POST", "/ajustes/gemini", urlencode({"usar": "si", "clave1": f"  {clave} "}),
+                        {**sesion, "Content-Type": "application/x-www-form-urlencoded"}))
+    assert r[0] == 200 and "Clave principal válida" in r[2] and "gemini-9-pro" in r[2]
+    a = db.ajustes()
+    assert (a["gemini_activo"], a["gemini_clave_1"], a["gemini_modelo"]) == ("1", clave, "gemini-flash-latest")
+    pagina = mirar(ver("/ajustes"))[2]
+    assert "Guardada" in pagina and 'formaction="/ajustes/gemini/quitar"' in pagina
+
+    # Sin escribir claves, lo demás se puede cambiar desde cualquier aparato; un modelo que no está en la lista, no
+    assert pedir(puerto, "POST", "/ajustes/gemini", urlencode({"usar": "si", "modelo": "gemini-9-pro"}), lejos)[0] == 303
+    assert enviar("/ajustes/gemini", usar="si", modelo="inventado")[0] == 303
+    assert db.ajustes()["gemini_modelo"] == "gemini-9-pro" and db.ajustes()["gemini_clave_1"] == clave
+    with google_falso(error_http(403, f"la clave {clave} no vale")):
+        r = mirar(pedir(puerto, "POST", "/ajustes/gemini/probar", urlencode({"cual": "1"}), lejos))
+    assert "no ha funcionado: error 403 de Google: la clave … no vale" in r[2]
+    assert enviar("/ajustes/gemini/probar", cual="2")[0] == 400 and enviar("/ajustes/gemini/quitar", cual="9")[0] == 400
+
+    # En la clase: el aviso, de dónde sale el resumen y el botón de reintentar (solo con Gemini activado)
+    id_ = pipeline.crear_grabacion(silencio(config.DATA_DIR / "g.wav"), "Gemini", "2026-12-05", "Clase G", None,
+                                   mover=True)
+    db.actualizar_grabacion(id_, estado="listo", resumen_md="## Resumen\nx", resumen_origen="ollama:modelo-local",
+                            resumen_aviso="clave principal: error 429 de Google: sin cupo")
+    pagina = mirar(ver(f"/grabacion/{id_}"))[2]
+    assert "No se pudo corregir ni resumir con Google (clave principal: error 429" in pagina
+    assert "Reintentar con Google" in pagina and "corregirá además" in pagina
+    assert "en este PC con Ollama (modelo-local)" in pagina
+    assert enviar(f"/grabacion/{id_}/regenerar") == (303, f"/grabacion/{id_}")
+    db.actualizar_grabacion(id_, estado="listo")
+    assert enviar("/ajustes/gemini", usar="no")[0] == 303 and "gemini_activo" not in db.ajustes()
+    pagina = ver(f"/grabacion/{id_}")[2]
+    assert "No se pudo corregir" in pagina and "Reintentar con Google" not in pagina and "corregirá además" not in pagina
+
+    # Una frase corregida por Gemini lleva marca y se puede devolver a lo que oyó Whisper
+    db.guardar_transcripcion(id_, [{"etiqueta": "A", "nombre": "Profe", "rol": "profesor", "color": "bambu"},
+                                   {"etiqueta": "B", "nombre": "Ana", "rol": "alumno", "color": "cielo"},
+                                   {"etiqueta": "C", "nombre": "Raro", "rol": "otro", "color": "cielo"}],
+                             [{"hablante": "A", "inicio_s": 0, "fin_s": 5, "texto": "La tabla <virtual>."},
+                              {"hablante": "A", "inicio_s": 5, "fin_s": 6, "texto": "Sí."},
+                              {"hablante": "B", "inicio_s": 6, "fin_s": 10, "texto": "Una pregunta."},
+                              {"hablante": "C", "inicio_s": 10, "fin_s": 11, "texto": "Eh."}])
+    frase, voz_mal, pregunta, sola = (s["id"] for s in db.segmentos(id_))
+    ana = db.segmento(pregunta)["hablante_id"]
+    ruta = f"/segmento/{frase}/original"
+    assert enviar(ruta)[0] == 400 and ruta not in ver(f"/grabacion/{id_}")[2]
+    db.guardar_de_gemini(id_, {frase: "El aula virtual."}, {"resumen_origen": "gemini:gemini-9-flash", "resumen_aviso": None},
+                         {voz_mal: ana, sola: ana})
+    assert not [s for s in db.segmentos(id_) if s["hablante_id"] != ana and s["id"] == sola]  # la voz C se queda sin frases
+    estado, _, pagina = ver(f"/grabacion/{id_}")
+    assert estado == 200
+    assert 'class="corregida" title="Corregida por Gemini. Original: La tabla &lt;virtual&gt;."' in pagina
+    assert 'class="corregida" title="Voz cambiada por Gemini; antes: Profe"' in pagina
+    assert "Voz original: Profe" in pagina and f'formaction="/segmento/{voz_mal}/original"' in pagina
+    assert f'formaction="{ruta}"' in pagina and "Gemini cambió 3 frases (texto o voz)" in pagina
+    assert pagina.count('class="corregida"') == 3 and f'formaction="/segmento/{pregunta}/original"' not in pagina
+    db.actualizar_grabacion(id_, estado="en_cola")
+    assert enviar(ruta)[0] == 409
+    db.actualizar_grabacion(id_, estado="listo")
+    assert enviar(ruta) == (303, f"/grabacion/{id_}#s{frase}")
+    assert db.segmentos(id_)[0]["texto"] == "La tabla <virtual>." and db.segmentos(id_)[0]["corregida"] == "mano"
+    assert "La tabla <virtual>." in (config.DATA_DIR / db.grabacion(id_)["nota_path"]).read_text(encoding="utf-8")
+    pagina = ver(f"/grabacion/{id_}")[2]
+    assert pagina.count('class="corregida"') == 2 and ruta not in pagina  # las de voz siguen
+    assert enviar(f"/segmento/{voz_mal}/original") == (303, f"/grabacion/{id_}#s{voz_mal}")
+    assert db.segmento(voz_mal)["hablante_id"] != ana
+    assert enviar(f"/segmento/{sola}/original")[0] == 303 and db.segmento(sola)["hablante_id"] != ana
+    pagina = ver(f"/grabacion/{id_}")[2]
+    assert 'class="corregida"' not in pagina and "Voz original" not in pagina
+    assert enviar(f"/segmento/{voz_mal}/original")[0] == 400
+    assert enviar("/segmento/999999/original")[0] == 404
+
+    assert enviar("/ajustes/gemini/quitar", cual="1") == (303, "/ajustes?guardado=1")
+    assert "gemini_clave_1" not in db.ajustes()
+    assert vistas and not any(clave in texto for texto in vistas)
+    assert enviar(f"/asignatura/{db.grabacion(id_)['asignatura_id']}/borrar")[0] == 303
+
+
 def probar_fase4(puerto, sesion, ver, enviar):
     formulario = {**sesion, "Content-Type": "application/x-www-form-urlencoded"}
     """Tema, título, descarga, regenerar/reintentar, ajustes de asignatura y grupo, y borrar."""
@@ -479,7 +580,7 @@ def probar_fase4(puerto, sesion, ver, enviar):
 
     # Ajustes generales (vacíos de momento) e iconos del pie
     pagina = ver("/ajustes")[2]
-    assert "Todavía no hay ajustes" in pagina and 'href="/ajustes"' in pagina and 'aria-label="Salir"' in pagina
+    assert "Resumen con Google Gemini" in pagina and 'href="/ajustes"' in pagina and 'aria-label="Salir"' in pagina
     assert "Procesamiento local" not in pagina
 
     # Grupo: renombrar, enlaces (sin vault, error) y quitar (las asignaturas se quedan)

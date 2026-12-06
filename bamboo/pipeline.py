@@ -16,7 +16,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 
-from bamboo import audio, config, db, notes, speakers, summarize
+from bamboo import audio, config, db, gemini, notes, speakers, summarize
 
 
 def crear_grabacion(ruta_origen: Path, asignatura: str, fecha: str, titulo: str | None,
@@ -117,21 +117,49 @@ def _transcribir(g: dict, wav: Path) -> list[dict]:
 
 
 def _resumir(grabacion_id: int) -> None:
+    """Con Gemini, si está activado en Ajustes, que además corrige la transcripción; si no se puede (o está apagado),
+    el resumen lo hace Ollama en este PC y las frases se quedan como estaban."""
     g = db.grabacion(grabacion_id)
     hablantes = {h["id"]: h for h in db.hablantes(grabacion_id)}
-    turnos = speakers.agrupar_turnos(speakers.fiables(db.segmentos(grabacion_id)))
-    if not turnos:
+    todos = db.segmentos(grabacion_id)  # con las dudosas: separan frases que a Gemini le parecerían vecinas
+    segmentos = speakers.fiables(todos)
+    if not segmentos:
         raise config.ErrorBamboo("Todas las frases parecen ruido: no hay nada fiable que resumir.")
-    lineas = summarize.lineas_de_turnos(turnos, hablantes)
-    config.obligatorio("OLLAMA_MODEL")
+    titulo_libre = g["titulo"] is None or g["titulo_auto"]  # uno puesto a mano no se toca
+    ajustes = db.ajustes()  # se leen cada vez: un cambio en la web vale sin reiniciar
+    aviso = None
+    if ajustes.get("gemini_activo"):
+        try:
+            r = summarize.con_gemini(segmentos, hablantes, g["asignatura"], g["vocabulario"], ajustes)
+        except gemini.Fallo as e:
+            aviso = str(e)
+        else:
+            campos = {"resumen_md": r["resumen"], "resumen_origen": f"gemini:{r['modelo']}", "resumen_aviso": None}
+            if titulo_libre and r["titulo"]:
+                campos.update(titulo=r["titulo"], titulo_auto=1)
+            correcciones = speakers.correcciones_validas(segmentos, r["correcciones"])
+            voces = speakers.voces_validas(todos, r["cambios_voz"], excluir=set(correcciones))
+            movimientos = speakers.movimientos_validos(todos, r["mover"], ocupadas=set(correcciones) | set(voces))
+            db.guardar_de_gemini(grabacion_id, correcciones, campos, voces, movimientos)
+            print(f"[grabación {grabacion_id}] Gemini: {len(correcciones)} frases corregidas de "
+                  f"{len(r['correcciones'])} propuestas, {len(voces)} cambios de voz de {len(r['cambios_voz'])}, "
+                  f"{len(movimientos) // 2} movimientos de palabras de {len(r['mover'])}", flush=True)
+            return
     try:
-        resumen = summarize.resumir(lineas, g["vocabulario"])
-        db.actualizar_grabacion(grabacion_id, resumen_md=resumen)
-        if g["titulo"] is None or g["titulo_auto"]:
-            db.actualizar_grabacion(grabacion_id, titulo=summarize.titulo(resumen) or None,
-                                    titulo_auto=1)
-    finally:
-        summarize.descargar_modelo()  # la GPU queda libre pase lo que pase
+        config.obligatorio("OLLAMA_MODEL")
+        try:
+            lineas = summarize.lineas_de_turnos(speakers.agrupar_turnos(segmentos), hablantes)
+            resumen = summarize.resumir(lineas, g["vocabulario"])
+            db.actualizar_grabacion(grabacion_id, resumen_md=resumen, resumen_origen=f"ollama:{config.OLLAMA_MODEL}",
+                                    resumen_aviso=aviso)
+            if titulo_libre:
+                db.actualizar_grabacion(grabacion_id, titulo=summarize.titulo(resumen) or None, titulo_auto=1)
+        finally:
+            summarize.descargar_modelo()  # la GPU queda libre pase lo que pase
+    except config.ErrorBamboo as e:
+        if not aviso:
+            raise
+        raise config.ErrorBamboo(f"No se pudo hacer con Google ({aviso}). Tampoco en local: {e}") from e
 
 
 def run(grabacion_id: int) -> None:

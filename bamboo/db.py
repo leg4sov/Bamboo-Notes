@@ -35,6 +35,23 @@ def init() -> None:
             if numero > version:
                 # En una transacción: si la migración falla a medias, no queda nada aplicado.
                 con.executescript(f"BEGIN;\n{sql.read_text()}\nPRAGMA user_version = {numero};\nCOMMIT;")
+    config.DB_PATH.chmod(0o600)  # guarda las claves de Gemini: solo tu usuario
+
+
+def ajustes() -> dict[str, str]:
+    """Los ajustes generales de la web. Lleva las claves de Gemini: no pasarlo entero a una plantilla ni a un log."""
+    with conectar() as con:
+        return {f["clave"]: f["valor"] for f in con.execute("SELECT clave, valor FROM ajustes")}
+
+
+def guardar_ajustes(valores: dict[str, str]) -> None:
+    """Un valor vacío borra el ajuste."""
+    with conectar() as con:
+        for clave, valor in valores.items():
+            if valor:
+                con.execute("INSERT OR REPLACE INTO ajustes (clave, valor) VALUES (?, ?)", (clave, valor))
+            else:
+                con.execute("DELETE FROM ajustes WHERE clave = ?", (clave,))
 
 
 def asignatura(nombre: str, idioma: str | None = None) -> dict:
@@ -159,10 +176,41 @@ def insertar_grabacion(**campos) -> int:
                            tuple(campos.values())).lastrowid
 
 
-def actualizar_grabacion(id_: int, **campos) -> None:
+def _actualizar(con, id_: int, campos: dict) -> None:
     asignaciones = ", ".join(f"{c} = ?" for c in campos)
+    con.execute(f"UPDATE grabaciones SET {asignaciones} WHERE id = ?", (*campos.values(), id_))
+
+
+def actualizar_grabacion(id_: int, **campos) -> None:
     with conectar() as con:
-        con.execute(f"UPDATE grabaciones SET {asignaciones} WHERE id = ?", (*campos.values(), id_))
+        _actualizar(con, id_, campos)
+
+
+def guardar_de_gemini(grabacion_id: int, correcciones: dict[int, str], campos: dict,
+                      voces: dict[int, int] | None = None, movimientos: dict[int, tuple] | None = None) -> None:
+    """Frases corregidas, voces cambiadas, palabras movidas y resumen, en una transacción. Lo de antes queda guardado
+    la primera vez (texto_whisper, hablante_whisper) para poder volver. Una frase que ya no se puede tocar (la
+    corregiste a mano mientras tanto) se salta; un movimiento solo vale si valen sus dos frases."""
+    with conectar() as con:
+        con.executemany(
+            "UPDATE segmentos SET texto_whisper = COALESCE(texto_whisper, texto), texto = ?, corregida = 'gemini' "
+            "WHERE id = ? AND grabacion_id = ? AND corregida IS NOT 'mano'",
+            [(texto, id_, grabacion_id) for id_, texto in correcciones.items()])
+        con.executemany(
+            "UPDATE segmentos SET hablante_whisper = hablante_id, hablante_id = ? WHERE id = ? AND grabacion_id = ? "
+            "AND corregida IS NOT 'mano' AND voz_a_mano = 0 AND hablante_whisper IS NULL",
+            [(voz, id_, grabacion_id) for id_, voz in (voces or {}).items()])
+        for id_, (_, otra) in (movimientos or {}).items():
+            if id_ > otra:  # cada movimiento viene dos veces, una por frase
+                continue
+            libres = con.execute("SELECT COUNT(*) FROM segmentos WHERE id IN (?, ?) AND grabacion_id = ? "
+                                 "AND corregida IS NOT 'mano' AND movida_con IS NULL", (id_, otra, grabacion_id))
+            if libres.fetchone()[0] == 2:
+                for frase in (id_, otra):
+                    con.execute("UPDATE segmentos SET texto_whisper = COALESCE(texto_whisper, texto), texto = ?, "
+                                "corregida = 'gemini', movida_con = ? WHERE id = ?",
+                                (movimientos[frase][0], movimientos[frase][1], frase))
+        _actualizar(con, grabacion_id, campos)
 
 
 def grabacion(id_: int) -> dict | None:
@@ -256,15 +304,45 @@ def unir_hablantes(origen: dict, destino_id: int) -> None:
 def cambiar_hablante_segmento(seg: dict, hablante_id: int) -> None:
     with conectar() as con:
         _de_la_misma_grabacion(con, seg["grabacion_id"], hablante_id)
-        con.execute("UPDATE segmentos SET dudosa = 0 WHERE id = ? AND hablante_id != ?", (seg["id"], hablante_id))
+        # Decisión tuya: queda la voz de antes por si quieres volver, y Gemini ya no la cambia.
+        con.execute("UPDATE segmentos SET dudosa = 0, hablante_whisper = COALESCE(hablante_whisper, hablante_id), "
+                    "voz_a_mano = 1 WHERE id = ? AND hablante_id != ?", (seg["id"], hablante_id))
         con.execute("UPDATE segmentos SET hablante_id = ? WHERE id = ?", (hablante_id, seg["id"]))
 
 
 def editar_texto(segmento_id: int, texto: str) -> None:
-    """Una frase corregida a mano deja de ser dudosa."""
+    """Una frase corregida a mano deja de ser dudosa, y Gemini ya no la cambia."""
     with conectar() as con:
-        con.execute("UPDATE segmentos SET texto = ?, dudosa = 0 WHERE id = ? AND texto != ?",
-                    (texto, segmento_id, texto))
+        con.execute("UPDATE segmentos SET texto_whisper = COALESCE(texto_whisper, texto), texto = ?, "
+                    "corregida = 'mano', dudosa = 0 WHERE id = ? AND texto != ?", (texto, segmento_id, texto))
+
+
+def volver_al_original(segmento_id: int) -> bool:
+    """El texto que oyó Whisper y la voz que oyó pyannote. Cuenta como decisión tuya: Gemini no lo vuelve a cambiar.
+    Si la frase formaba parte de un movimiento de palabras, la de al lado también vuelve (salvo que la hayas editado
+    a mano: entonces el texto se queda como está, para no repetir palabras). True si algo cambió."""
+    with conectar() as con:
+        s = con.execute("SELECT * FROM segmentos WHERE id = ?", (segmento_id,)).fetchone()
+        if not s:
+            return False
+        hecho = False
+        par = con.execute("SELECT * FROM segmentos WHERE id = ? AND movida_con = ?",
+                          (s["movida_con"], segmento_id)).fetchone() if s["movida_con"] else None
+        if s["texto_whisper"] is not None and not (par and par["corregida"] == "mano"):
+            sql = "UPDATE segmentos SET texto = texto_whisper, texto_whisper = NULL, corregida = 'mano', movida_con = NULL " \
+                  "WHERE id = ? AND texto_whisper IS NOT NULL"
+            con.execute(sql, (segmento_id,))
+            if par:
+                con.execute(sql, (par["id"],))
+            hecho = True
+        if s["hablante_whisper"] is not None:
+            if s["hablante_whisper"] != s["hablante_id"] and con.execute(
+                    "SELECT 1 FROM hablantes WHERE id = ? AND grabacion_id = ?",
+                    (s["hablante_whisper"], s["grabacion_id"])).fetchone():
+                con.execute("UPDATE segmentos SET hablante_id = ? WHERE id = ?", (s["hablante_whisper"], segmento_id))
+                hecho = True
+            con.execute("UPDATE segmentos SET hablante_whisper = NULL, voz_a_mano = 1 WHERE id = ?", (segmento_id,))
+        return hecho
 
 
 # Una grabación nunca se queda sin frases: el procesado la tomaría por no transcrita y volvería a usar la GPU.

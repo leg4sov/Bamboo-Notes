@@ -50,6 +50,7 @@ bamboo_notes/
 │   ├── transcribe.py          # PROCESO HIJO: WhisperX + alineado + pyannote → JSON
 │   ├── speakers.py            # lógica pura: turnos, profesor, colores, plegado, avisos, min/max hablantes
 │   ├── summarize.py           # Ollama por HTTP: troceado, resumen, unión, título
+│   ├── gemini.py              # resumen con Google Gemini (D90)
 │   ├── notes.py               # escribe/renombra/borra el .md en data/notas/
 │   ├── pipeline.py            # run(grabacion_id): orquesta los pasos y los estados + CLI (Fase 1)
 │   ├── worker.py              # hilo único con queue.Queue + recuperación al arrancar
@@ -1146,3 +1147,94 @@ comprobado la posición del reproductor.
 
 **Límite conocido:** en voces con pocas frases largas, las últimas tandas traen fragmentos demasiado cortos para
 reconocer a nadie (en la clase 6, uno de 0,3 s de "Hablante 5").
+
+## Fase 4.3 — Resumen con Google Gemini (2026-12-05)
+
+Pedido por Oleg: "en ajustes tú pones tu clave API (con la opción de poner una en backup por si a la primera le pasa
+algo)". Sus respuestas: solo el resumen; Google Gemini; si fallan las dos claves, "usar ollama en local, pero indicar
+que no se pudo hacer con google y que haya un botón de reintentar"; privacidad, "Sí, para el resumen vale".
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D90 | 2026-12-05 | El resumen y el título pueden hacerse con Gemini. **Cambia el "todo local" del SPEC** (§2): opcional, apagado por defecto, y solo sale texto | lo pide Oleg |
+| D91 | 2026-12-05 | Cadena clave principal → respaldo → Ollama (`bamboo/gemini.py`, sin dependencias). 429/500/502/503/504: 2 reintentos (10 s y 30 s) y siguiente clave. Otros errores, sin red o respuesta cortada o rara: siguiente clave. Modelo inexistente (404) o texto bloqueado: directo a Ollama | un resumen a medias no se guarda; con otra clave el 404 y el bloqueo se repetirían |
+| D92 | 2026-12-05 | Una sola petición por clase, sin trocear, que devuelve JSON `{titulo, resumen}`; las reglas son las de `prompts/resumen.txt`. Las voces van como PROFESOR / [PREGUNTA DE ALUMNO], **sin nombres** | gastar una petición del cupo; que no salgan datos que no hacen falta |
+| D93 | 2026-12-05 | Claves en `data/app.db` (tabla `ajustes`, migración 007; archivo 600). Solo se escriben desde el propio PC (dirección de bucle local; si no, 403). Nunca vuelven al navegador, van en la cabecera `x-goog-api-key` y se borran de cualquier mensaje de error | la web es HTTP; una clave en la dirección acabaría en errores y registros |
+| D94 | 2026-12-05 | "Probar" (y guardar una clave) pide la lista de modelos, que se guarda para el menú; por defecto `gemini-flash-latest` y, si no está, el primer Flash que no sea Lite. Si la clave se probó mal, se guarda igual con el motivo | abrir Ajustes no sale a internet; el alias sigue valiendo cuando retiran un modelo |
+| D95 | 2026-12-05 | `grabaciones.resumen_origen` y `resumen_aviso`. Si se pidió Google y se hizo en local, la clase avisa y ofrece "Reintentar con Google" (la ruta de "Regenerar resumen"). La nota del vault dice en `generated_by` el modelo real | lo pedido, sin rutas nuevas |
+| D96 | 2026-12-05 | Documentación: para usuarios del EEE las condiciones aplican al nivel gratuito las reglas de datos de pago (sin entrenar con el texto). Queda anotada la duda de que exigen servicios de pago al ofrecer clientes de la API en el EEE y excluyen el uso "de consumo" | corrige la idea inicial de que en el plan gratis Google podía usar el texto; la decisión de activarlo es de Oleg |
+
+**Verificado** (sin GPU y sin salir a internet, con `_llamar_gemini` sustituida): `test_logica.py` y `test_web.py`
+pasan (cadena completa, reintentos, claves ausentes de páginas, errores y notas, 403 desde otra IP). Migración 007
+sobre una copia de la base real (6 → 7, mismas filas, resúmenes iguales, `integrity_check` ok). En el navegador
+integrado, sobre la copia: Ajustes, "Probar", elegir modelo y guardar, el aviso en la clase, "Reintentar con Google"
+(queda en cola) y 375 px sin desbordamiento.
+
+**Petición real (después, hecha por Oleg):** la base real muestra la grabación 6 resumida con
+`gemini:gemini-3.8-flash` y sin aviso, así que la cabecera, `generateContent` y el esquema JSON funcionan.
+
+### Fase 4.3, ampliación: Gemini corrige la transcripción (2026-12-05)
+
+Pedido por Oleg: "todo ese texto tipo la hora en que se dijo, el nombre del hablante y la propia frase, todo eso se
+tiene que pasar a Gemini. Gemini tiene que ver las palabras que no tienen sentido y las tiene que cambiar por las que
+sí tienen sentido ... si ves tabla virtual, pues entiende que es aula virtual".
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D97 | 2026-12-05 | Sustituye a D92: la misma petición única corrige, titula y resume. Va **frase a frase** (`#id [mm:ss] ROL (nombre): texto`, sin las dudosas), con la asignatura y su vocabulario; **ahora con los nombres de las voces**. Reglas en `prompts/gemini.txt` y, para el resumen, las de `resumen.txt`. Vuelven solo las frases que cambian | lo pide Oleg; una petición por clase |
+| D98 | 2026-12-05 | Filtro `speakers.correcciones_validas`: solo ids enviados (la primera si se repite), texto no vacío ni de más de 1500, y longitud entre la mitad y el doble de lo que oyó Whisper (± 4 caracteres). Si el resumen no vale, no se aplica ninguna. Correcciones y resumen, en una transacción | un modelo puede inventar; un cambio grande no es arreglar una palabra |
+| D99 | 2026-12-05 | Migración 008: `segmentos.texto_whisper` (el original, se guarda la primera vez) y `corregida` (`gemini` / `mano`). Lo corregido a mano, o devuelto con **Volver al original**, Gemini no lo cambia. El lápiz ahora conserva el original | "Regenerar" no debe pisar a Oleg. Límite: lo corregido a mano **antes** de la 008 no está marcado |
+| D100 | 2026-12-05 | Marca discreta (punto verde con el original al pasar el ratón), original y botón en el lápiz, y cuántas corrigió junto al resumen | transparencia sin obligar a revisar |
+| D101 | 2026-12-05 | Si Google falla, nada se corrige, resume Ollama y el aviso dice "No se pudo corregir ni resumir con Google". Tiempo máximo: 10 min la corrección y el resumen, 30 s "Probar" | lo pedido |
+
+**Verificado** (sin GPU ni Google): `test_logica.py` y `test_web.py` pasan. Migración 008 sobre una copia de la base
+real (7 → 8, mismas filas y textos, `integrity_check` ok). Con Gemini simulado sobre la grabación 6 de la copia: 388
+frases en una petición de unas 34.000 letras. En el navegador integrado: marcas, original en el lápiz, "Volver al
+original" y 375 px sin desbordamiento.
+
+**No probado:** la corrección con Gemini de verdad, es decir, cuánto acierta y cuánto tarda con una clase entera. Si
+Google no contestara nunca, la cola esperaría unos 20 minutos (10 por clave) antes de pasar a Ollama.
+
+
+### Fase 4.3, ampliación 2: Gemini remienda los cambios de voz (2026-12-06)
+
+Pedido por Oleg: que, cuando una frase cae en la voz que no es en un cambio de turno, Gemini lo vea y lo cambie.
+Elegida la opción de pedirlo **en la misma petición** (sin gastar otra del cupo).
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D102 | 2026-12-06 | La respuesta lleva dos listas más: `cambios_voz` (`{id, voz_de}`: la frase toma la voz de la de justo antes o después) y `mover` (`{id, palabras, a}`: las primeras N palabras van al final de la frase de antes; las últimas, al principio de la de después). Se leen sueltas: una lista mal formada se ignora y **no** tira un buen resumen. `prompts/gemini.txt`: solo casos claros, si dudas no hagas nada, una frase no combina texto y voz | misma petición; que un fallo de las voces no cueste el resumen |
+| D103 | 2026-12-06 | Límites en funciones puras (`speakers.voces_validas`, `movimientos_validos`), con pruebas; lo demás se ignora. **Cambio de voz:** hasta 8 palabras y menos de 4 s, la vecina de justo al lado **en toda la grabación** (una frase dudosa de por medio las separa: Gemini no la vio) con hueco de 3 s como mucho y de otra voz; nunca se crean voces. **Movimiento:** 1 a 4 palabras, vecinas de otra voz, la de origen conserva alguna palabra, tope de 1500 letras. Nada toca frases dudosas, corregidas a mano o con voz decidida a mano. Una frase no entra en dos cambios ni cede su voz y cambia a la vez; si ya tiene corrección de texto, no se le cambia la voz ni se mueve | un modelo puede inventar; solo remiendos, nunca reorganizar la clase |
+| D104 | 2026-12-06 | Migración 009: `segmentos.hablante_whisper` (la voz antes del primer cambio, sin clave foránea porque las voces se pueden unir o borrar), `voz_a_mano` (1 = decidido por ti) y `movida_con` (la otra frase del movimiento). Todo en la misma transacción que las correcciones y el resumen; un movimiento solo se aplica si valen sus dos frases | poder deshacer; que Regenerar no acumule |
+| D105 | 2026-12-06 | **Los tiempos no se tocan** al mover palabras (no se guardan tiempos por palabra). **Se aparta de lo pedido** ("ajusta los tiempos razonablemente"): así deshacer es exacto y el audio de las palabras movidas sigue dentro del tramo de la frase original, que es lo que usan el reproductor y "Saltar silencios". La alternativa barata (mover el límite entre las dos frases según la fracción de palabras, guardando los tiempos originales) se puede hacer si Oleg lo prefiere | más simple y sin riesgo de desajustar el audio. **Decisión de Oleg: se puede cambiar** |
+| D106 | 2026-12-06 | Repetir (Regenerar, Reintentar con Google) no acumula: una frase con `hablante_whisper` no vuelve a cambiar de voz y las de un movimiento (`movida_con`) no se mueven otra vez. **Volver al original** devuelve la voz (si esa voz sigue existiendo; si se unió o borró, solo se limpia) y el texto, y en un movimiento también la otra frase; si esa otra se editó a mano, el texto no se deshace (repetiría palabras) y solo se devuelve la voz. Tras volver, Gemini no lo repite (`voz_a_mano`, `corregida='mano'`). Cambiar la voz con el lápiz también guarda la anterior y cuenta como decisión tuya | idempotencia y que lo tuyo mande |
+| D107 | 2026-12-06 | Marca y contador: "Corregida por Gemini. Original: …" y/o "Voz cambiada por Gemini; antes: …"; "Gemini cambió N frases (texto o voz)" cuenta todas las marcadas | transparencia sin revisión obligatoria |
+
+**Verificado** (sin GPU ni Google): `test_logica.py` y `test_web.py` pasan, con casos buenos y rechazados (vecina lejana,
+frase larga, id ajeno, misma voz, dudosa de por medio, hueco grande, 5 palabras, origen vacío, protegidas), una segunda
+pasada sin cambios, listas rotas que no tiran el resumen, "Volver al original" de voz y de movimiento, la otra frase
+editada y una voz unida. Migración 009 sobre una copia de la base real (8 → 9, mismas filas, `integrity_check` ok, sin
+valores en las columnas nuevas). En el navegador integrado, sobre la copia y con Gemini simulado con datos reales de la
+grabación 6 (3 cambios de voz y 2 movimientos): marcas, contador, original y voz original en el lápiz, y deshacer.
+
+**No probado:** cuánto acierta Gemini de verdad al decidir estos casos (solo se probó que los límites aguantan lo que
+invente) ni su efecto en una clase entera. Conviene probarlo primero con una clase sin revisar.
+
+
+### Alineado más grande: medido y descartado (2026-12-06)
+
+Medido en la clase 6 entera (large-v3, misma transcripción y misma diarización exclusiva):
+`jonatasgrosman/wav2vec2-large-xlsr-53-spanish` frente al actual `VOXPOPULI_ASR_BASE_10K_ES`.
+
+| Medida | Actual | Grande |
+|---|---|---|
+| Palabras sobre silencio | 2,2 % | 2,3 % |
+| Palabras estiradas (> 1,2 s) | 83 | 101 |
+| Frases con 2+ voces | 52 | 49 |
+| Cambios de voz en puntuación | 6 % | 8 % |
+| Alinear | 14 s | 29 s |
+| VRAM | 2,7 GB | 4,5 GB |
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D108 | 2026-12-06 | Se queda el modelo de alineado actual (`VOXPOPULI_ASR_BASE_10K_ES`); no se cambia al grande | el grande no mejora (más palabras estiradas, más cambios de voz en puntuación) y tarda el doble y gasta casi 2 GB más de VRAM. Medido por la sesión de planificación, no por esta |

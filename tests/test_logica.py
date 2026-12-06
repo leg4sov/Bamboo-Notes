@@ -1,14 +1,17 @@
 """Pruebas de la lógica pura: uv run python tests/test_logica.py"""
 
+import io
+import json
 import sys
 import tempfile
+import urllib.error
 import wave
 from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from bamboo import config, db, notes, pipeline, speakers, summarize, worker  # noqa: E402
+from bamboo import config, db, gemini, notes, pipeline, speakers, summarize, worker  # noqa: E402
 
 
 def seg(hablante, inicio, fin, texto="x"):
@@ -190,6 +193,212 @@ def test_pipeline_sin_ruido():
             pedido.clear()
             pipeline.run(otra)
             assert db.grabacion(otra)["estado"] == "error" and "ruido" in db.grabacion(otra)["error"] and not pedido
+        finally:
+            for modulo, nombre, viejo in antes:
+                setattr(modulo, nombre, viejo)
+
+
+CLAVE_1, CLAVE_2 = "clave-falsa-uno", "clave-falsa-dos"
+AJUSTES_GEMINI = {"gemini_activo": "1", "gemini_clave_1": CLAVE_1, "gemini_clave_2": CLAVE_2,
+                  "gemini_modelo": "gemini-flash-latest"}
+
+
+def respuesta_gemini(titulo="Bucles en Python", resumen="## Resumen\nCon Google.", fin="STOP", correcciones=(),
+                     cambios_voz=(), mover=()):
+    texto = json.dumps({"titulo": titulo, "resumen": resumen, "correcciones": list(correcciones),
+                        "cambios_voz": list(cambios_voz), "mover": list(mover)})
+    return {"modelVersion": "gemini-9-flash", "candidates": [{"finishReason": fin, "content": {"parts": [
+        {"text": "pensando...", "thought": True}, {"text": texto}]}}]}
+
+
+def error_http(codigo, mensaje="no"):
+    return urllib.error.HTTPError("https://x", codigo, "", {}, io.BytesIO(json.dumps(
+        {"error": {"message": mensaje}}).encode()))
+
+
+@contextmanager
+def google_falso(*guion):
+    """Cada petición consume un paso: una respuesta o una excepción. Devuelve lo pedido y las esperas."""
+    pasos, pedidas, esperas = list(guion), [], []
+    antes = gemini._llamar_gemini, gemini.time.sleep
+
+    def llamar(ruta, clave, cuerpo=None):
+        pedidas.append((ruta, clave, cuerpo))
+        paso = pasos.pop(0)
+        if isinstance(paso, BaseException):
+            raise paso
+        return paso
+
+    gemini._llamar_gemini, gemini.time.sleep = llamar, esperas.append
+    try:
+        yield pedidas, esperas
+        assert not pasos, "sobran pasos del guion"
+    finally:
+        gemini._llamar_gemini, gemini.time.sleep = antes
+
+
+def test_gemini_cadena():
+    def fallar(*guion, **ajustes):
+        with google_falso(*guion) as (pedidas, esperas):
+            try:
+                gemini.generar("texto", {**AJUSTES_GEMINI, **ajustes})
+            except gemini.Fallo as e:
+                assert CLAVE_1 not in str(e) and CLAVE_2 not in str(e), str(e)
+                return str(e), [p[1] for p in pedidas], esperas
+        raise AssertionError("no falló")
+
+    with google_falso(respuesta_gemini()) as (pedidas, _):
+        assert gemini.generar("texto", AJUSTES_GEMINI) == {
+            "titulo": "Bucles en Python", "resumen": "## Resumen\nCon Google.", "correcciones": [], "cambios_voz": [],
+            "mover": [], "modelo": "gemini-9-flash"}
+        assert pedidas[0][:2] == ("models/gemini-flash-latest:generateContent", CLAVE_1)
+    # Sin cupo o saturado: dos reintentos y a la de respaldo
+    for codigo in (429, 500, 503):
+        with google_falso(error_http(codigo), error_http(codigo), error_http(codigo), respuesta_gemini()) as (pedidas, esperas):
+            gemini.generar("texto", AJUSTES_GEMINI)
+            assert [p[1] for p in pedidas] == [CLAVE_1] * 3 + [CLAVE_2] and esperas == [10, 30]
+    # Clave mala o sin red: a la siguiente sin esperar; si fallan las dos, el porqué de cada una (sin las claves)
+    motivo, usadas, esperas = fallar(error_http(400, f"bad key {CLAVE_1}"), urllib.error.URLError("sin red"))
+    assert usadas == [CLAVE_1, CLAVE_2] and not esperas
+    assert "clave principal: error 400 de Google: bad key …" in motivo and "de respaldo: no hay conexión" in motivo
+    for codigo in (401, 403):
+        assert fallar(error_http(codigo), error_http(codigo))[1:] == ([CLAVE_1, CLAVE_2], [])
+    assert "tardó demasiado" in fallar(TimeoutError(), TimeoutError())[0]
+    # Lo que fallaría igual con otra clave va directo a Ollama
+    assert fallar(error_http(404))[1] == [CLAVE_1] and "ya no existe" in fallar(error_http(404))[0]
+    assert fallar({"promptFeedback": {"blockReason": "SAFETY"}})[1] == [CLAVE_1]
+    assert fallar(respuesta_gemini(fin="PROHIBITED_CONTENT"))[1] == [CLAVE_1]
+    # Respuesta cortada, vacía o rara: no se guarda
+    for mala in (respuesta_gemini(fin="MAX_TOKENS"), respuesta_gemini(resumen=" "), {}, [],
+                 {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "no es JSON"}]}}]}):
+        assert fallar(mala, mala)[1] == [CLAVE_1, CLAVE_2], mala
+    # Una excepción inesperada que llevara la clave en el texto no la deja escapar
+    assert "ValueError" in fallar(ValueError(CLAVE_1), ValueError(CLAVE_2))[0]
+    assert "ninguna clave" in fallar(gemini_clave_1="", gemini_clave_2="")[0]
+    assert "no hay modelo" in fallar(gemini_modelo="")[0]
+    with google_falso({"models": [
+            {"name": f"models/{n}", "supportedGenerationMethods": m} for n, m in [
+                ("gemini-9-flash-lite", ["generateContent"]), ("gemini-9-flash", ["generateContent"]),
+                ("gemini-9-flash-tts", ["generateContent"]), ("embedding-9", ["embedContent"])]]}):
+        nombres = gemini.modelos(CLAVE_1)
+    assert nombres == ["gemini-9-flash-lite", "gemini-9-flash"] and gemini.modelo_por_defecto(nombres) == "gemini-9-flash"
+    assert gemini.modelo_por_defecto(["gemini-9-flash", "gemini-flash-latest"]) == "gemini-flash-latest"
+
+
+def test_correcciones_validas():
+    frases = [{"id": 1, "texto": "El Wild Moon va aquí."}, {"id": 2, "texto": "Gua."},
+              {"id": 3, "texto": "Puesto a mano.", "corregida": "mano"}, {"id": 4, "texto": "a" * 1000}]
+    buenas = [{"id": "1", "texto": " El while  num va aquí. "}, {"id": 2, "texto": "While."}]
+    assert speakers.correcciones_validas(frases, buenas) == {1: "El while num va aquí.", 2: "While."}
+    for mala in ({"id": 9, "texto": "No existe."}, {"id": 1, "texto": "  "}, {"id": 1, "texto": "El Wild Moon va aquí."},
+                 {"id": 1, "texto": "No."}, {"id": 1, "texto": "Mucho más largo que antes. " * 3},
+                 {"id": 3, "texto": "Puesto por Gemini."}, {"id": 4, "texto": "a" * 1600}, {"id": 1},
+                 {"id": "uno", "texto": "x"}, {"id": 1, "texto": 7}, "texto suelto", None):
+        assert speakers.correcciones_validas(frases, [mala]) == {}, mala
+    # El tamaño se mide contra lo que oyó Whisper: una frase ya alargada no sigue creciendo en cada pasada
+    crecida = [{"id": 5, "texto": "una frase ya alargada", "texto_whisper": "una frase", "corregida": "gemini"}]
+    assert speakers.correcciones_validas(crecida, [{"id": 5, "texto": "una frase ya alargada otra vez más"}]) == {}
+    # De un id repetido vale la primera; y si no llega una lista, nada
+    assert speakers.correcciones_validas(frases, [buenas[1], {"id": 2, "texto": "Wait."}]) == {2: "While."}
+    assert speakers.correcciones_validas(frases, []) == {}
+
+
+def test_clave_en_la_cabecera():
+    """La petición de verdad: la clave nunca va en la dirección."""
+    vistas = []
+    antes = gemini.urllib.request.urlopen
+    try:
+        gemini.urllib.request.urlopen = lambda p, timeout: vistas.append(p) or io.BytesIO(b'{"models": []}')
+        gemini.modelos(CLAVE_1)
+    finally:
+        gemini.urllib.request.urlopen = antes
+    assert CLAVE_1 not in vistas[0].full_url and vistas[0].get_header("X-goog-api-key") == CLAVE_1
+
+
+def test_pipeline_con_gemini():
+    locales = []
+
+    def ollama(lineas, vocabulario=""):
+        locales.append(lineas)
+        return "## Resumen\nEn local."
+
+    cambios = [(summarize, "resumir", ollama), (summarize, "titulo", lambda resumen: "Título local"),
+               (summarize, "descargar_modelo", lambda: None), (config, "obligatorio", lambda nombre: "x"),
+               (config, "OLLAMA_MODEL", "modelo-local")]
+    antes = [(m, n, getattr(m, n)) for m, n, _ in cambios]
+    with datos_temporales() as raiz:
+        try:
+            for modulo, nombre, nuevo in cambios:
+                setattr(modulo, nombre, nuevo)
+            id_ = pipeline.crear_grabacion(silencio(raiz / "a.wav"), "Python", "2026-12-05", None, None, mover=True)
+            db.guardar_transcripcion(id_, [{"etiqueta": "A", "nombre": "Jesús", "rol": "profesor", "color": "bambu"}], [
+                {"hablante": "A", "inicio_s": i, "fin_s": i + 5, "texto": t, "dudosa": d} for i, t, d in [
+                    (0, "Hoy vemos bucles.", 0), (10, "Mirad la tabla virtual.", 0), (20, "Sí.", 0),
+                    (30, "Ruido raro.", 1), (40, "El Wild Moon.", 0)]])
+            frases = [s["id"] for s in db.segmentos(id_)]
+            db.editar_texto(frases[4], "El while num de siempre.")  # a mano: Gemini no lo cambia
+            db.guardar_ajustes(AJUSTES_GEMINI)
+            assert config.DB_PATH.stat().st_mode & 0o777 == 0o600
+
+            propuestas = [{"id": frases[1], "texto": "Mirad el  aula virtual."}, {"id": frases[2], "texto": "Si, claro."},
+                          {"id": frases[3], "texto": "Ruido claro."}, {"id": frases[4], "texto": "Otra cosa distinta."},
+                          {"id": 999999, "texto": "De otra clase."}]
+            with google_falso(respuesta_gemini(correcciones=propuestas)) as (pedidas, _):
+                pipeline.run(id_)  # una sola petición para corregir, titular y resumir
+            assert [(s["texto"], s["texto_whisper"], s["corregida"]) for s in db.segmentos(id_)] == [
+                ("Hoy vemos bucles.", None, None), ("Mirad el aula virtual.", "Mirad la tabla virtual.", "gemini"),
+                ("Si, claro.", "Sí.", "gemini"), ("Ruido raro.", None, None),
+                ("El while num de siempre.", "El Wild Moon.", "mano")]
+            g = db.grabacion(id_)
+            nota = (config.DATA_DIR / g["nota_path"]).read_text(encoding="utf-8")
+            assert "aula virtual" in nota and "tabla virtual" not in nota
+            assert (g["estado"], g["resumen_origen"], g["resumen_aviso"]) == ("listo", "gemini:gemini-9-flash", None)
+            assert g["titulo"] == "Bucles en Python" and "Con Google." in g["resumen_md"] and not locales
+            enviado = pedidas[0][2]["contents"][0]["parts"][0]["text"]
+            assert f"#{frases[0]} [00:00] PROFESOR (Jesús): Hoy vemos bucles." in enviado
+            assert "Ruido raro" not in enviado and "«Python»" in enviado and "{{" not in enviado
+
+            # Una segunda corrección conserva lo que oyó Whisper; un resumen que no vale no deja aplicar nada
+            with google_falso(respuesta_gemini(correcciones=[{"id": frases[1], "texto": "Mirad el Aula Virtual."}])):
+                pipeline.run(id_)
+            assert [(s["texto"], s["texto_whisper"]) for s in db.segmentos(id_)][1] == (
+                "Mirad el Aula Virtual.", "Mirad la tabla virtual.")
+            mala = respuesta_gemini(resumen=" ", correcciones=[{"id": frases[0], "texto": "No debe entrar."}])
+            antes_de_fallar = [s["texto"] for s in db.segmentos(id_)]
+            with google_falso(mala, mala):
+                pipeline.run(id_)
+            assert [s["texto"] for s in db.segmentos(id_)] == antes_de_fallar
+            assert db.grabacion(id_)["resumen_origen"] == "ollama:modelo-local"
+            db.volver_al_original(frases[1])  # volver al original es decisión a mano: Gemini ya no la toca
+            with google_falso(respuesta_gemini(correcciones=propuestas[:1])):
+                pipeline.run(id_)
+            assert [(s["texto"], s["texto_whisper"], s["corregida"]) for s in db.segmentos(id_)][1] == (
+                "Mirad la tabla virtual.", None, "mano")
+            locales.clear()
+
+            with google_falso(error_http(401), error_http(401, f"mala {CLAVE_2}")):
+                pipeline.run(id_)
+            g = db.grabacion(id_)
+            assert (g["estado"], g["resumen_origen"]) == ("listo", "ollama:modelo-local")
+            assert "error 401" in g["resumen_aviso"] and g["titulo"] == "Título local"
+            assert "PROFESOR (Jesús)" in locales[0][0]  # en local, con nombres como siempre
+            nota = (config.DATA_DIR / g["nota_path"]).read_text(encoding="utf-8")
+            assert not any(c in nota + g["resumen_aviso"] for c in (CLAVE_1, CLAVE_2))
+
+            def sin_ollama(lineas, vocabulario=""):
+                raise config.ErrorBamboo("Ollama no está arrancado.")
+
+            summarize.resumir = sin_ollama
+            with google_falso(error_http(401), error_http(401)):
+                pipeline.run(id_)
+            g = db.grabacion(id_)
+            assert g["estado"] == "error" and "error 401" in g["error"] and "Ollama no está" in g["error"]
+
+            db.guardar_ajustes({"gemini_activo": ""})
+            summarize.resumir = ollama
+            with google_falso():  # apagado: ni una petición, y el aviso viejo se borra
+                pipeline.run(id_)
+            assert (db.grabacion(id_)["estado"], db.grabacion(id_)["resumen_aviso"]) == ("listo", None)
         finally:
             for modulo, nombre, viejo in antes:
                 setattr(modulo, nombre, viejo)
@@ -419,6 +628,161 @@ def test_vault():
         config.VAULT_DIR = raiz / "no-existe"
         notes.escribir(dos)
         assert vault.estado(db.grabacion(dos))[0] == "desactivado"
+
+
+def frase(id_, hablante, inicio, fin, texto, **extra):
+    return {"id": id_, "hablante_id": hablante, "inicio_s": inicio, "fin_s": fin, "texto": texto, **extra}
+
+
+def test_voces_y_movimientos_validos():
+    todos = [frase(1, 10, 0, 6, "Hoy vemos los bucles."), frase(2, 10, 6, 8, "Sí una pregunta."),
+             frase(3, 20, 8, 12, "Cuándo se usa while pues cuando"), frase(4, 10, 12, 18, "no sabes cuántas veces."),
+             frase(5, 10, 18, 19, "ruido", dudosa=1), frase(6, 20, 19, 20, "Gracias."),
+             frase(7, 10, 30, 31, "Vale.")]
+    # Cambio de voz: corta, pegada y al otro lado de un cambio de turno
+    assert speakers.voces_validas(todos, [{"id": 2, "voz_de": 3}]) == {2: 20}
+    assert speakers.voces_validas(todos, [{"id": "2", "voz_de": "3"}, {"id": 2, "voz_de": 1}]) == {2: 20}  # la primera gana
+    mal = [{"id": 2, "voz_de": 1},      # la misma voz: no hay nada que cambiar
+           {"id": 2, "voz_de": 4},      # no es la de justo al lado
+           {"id": 6, "voz_de": 4},      # con una dudosa de por medio
+           {"id": 7, "voz_de": 6},      # hueco de más de 3 s
+           {"id": 99, "voz_de": 3}, {"id": 2, "voz_de": 99}, {"id": 2}, {"voz_de": 3}, {"id": "x", "voz_de": 3},
+           None, "2", [2, 3], {"id": 3, "voz_de": 99}]
+    assert speakers.voces_validas(todos, mal) == {}
+    larga = [frase(1, 10, 0, 3, "a b c d e f g h i"), frase(2, 20, 3, 5, "otra")]
+    assert speakers.voces_validas(larga, [{"id": 1, "voz_de": 2}]) == {}  # 9 palabras
+    larga[0].update(texto="a b", fin_s=4)
+    assert speakers.voces_validas(larga, [{"id": 1, "voz_de": 2}]) == {}  # 4 s o más
+    for protegida in ({"corregida": "mano"}, {"voz_a_mano": 1}, {"hablante_whisper": 10}):
+        assert speakers.voces_validas([{**todos[1], **protegida}, todos[2]], [{"id": 2, "voz_de": 3}]) == {}
+    assert speakers.voces_validas(todos, [{"id": 2, "voz_de": 3}], excluir={2}) == {}
+    # Dos frases no se intercambian la voz: quien la cede no cambia, y quien cambió no la cede
+    pareja = [frase(1, 10, 0, 1, "Sí."), frase(2, 20, 1, 2, "No.")]
+    assert speakers.voces_validas(pareja, [{"id": 1, "voz_de": 2}, {"id": 2, "voz_de": 1}]) == {1: 20}
+
+    # Palabras: las últimas van al principio de la siguiente, las primeras al final de la anterior
+    assert speakers.movimientos_validos(todos, [{"id": 3, "palabras": 2, "a": 4}]) == {
+        3: ("Cuándo se usa while", 4), 4: ("pues cuando no sabes cuántas veces.", 3)}
+    assert speakers.movimientos_validos(todos, [{"id": "4", "palabras": "1", "a": "3"}]) == {
+        4: ("sabes cuántas veces.", 3), 3: ("Cuándo se usa while pues cuando no", 4)}
+    mal = [{"id": 3, "palabras": 5, "a": 4}, {"id": 3, "palabras": 0, "a": 4}, {"id": 3, "palabras": -1, "a": 4},
+           {"id": 3, "palabras": 1, "a": 1},   # no es de al lado
+           {"id": 2, "palabras": 1, "a": 1},   # la misma voz
+           {"id": 6, "palabras": 1, "a": 4},   # con una dudosa de por medio
+           {"id": 4, "palabras": 4, "a": 3},   # se quedaría sin palabras
+           {"id": 99, "palabras": 1, "a": 4}, {"id": 3, "palabras": 1}, {"id": 3, "palabras": "x", "a": 4}, None, "3"]
+    assert speakers.movimientos_validos(todos, mal) == {}
+    assert speakers.movimientos_validos(todos, [{"id": 3, "palabras": 1, "a": 4}], ocupadas={4}) == {}
+    for protegida in ({"corregida": "mano"}, {"voz_a_mano": 1}, {"movida_con": 9}):
+        assert speakers.movimientos_validos([todos[2], {**todos[3], **protegida}], [{"id": 3, "palabras": 1, "a": 4}]) == {}
+    dos = [{"id": 3, "palabras": 1, "a": 4}, {"id": 4, "palabras": 1, "a": 3}, {"id": 3, "palabras": 2, "a": 4}]
+    assert len(speakers.movimientos_validos(todos, dos)) == 2  # cada frase entra en un solo movimiento
+
+
+def test_pipeline_cambios_de_voz():
+    datos = [("A", 0, 6, "Hoy vemos los bucles.", 0), ("A", 6, 8, "Sí una pregunta.", 0),
+             ("B", 8, 12, "Cuándo se usa while pues cuando", 0), ("A", 12, 18, "no sabes cuántas veces.", 0),
+             ("A", 18, 19, "ruido", 1), ("B", 19, 20, "Gracias.", 0), ("A", 40, 50, "Hasta mañana a todos.", 0)]
+    voces = [{"etiqueta": "A", "nombre": "Jesús", "rol": "profesor", "color": "bambu"},
+             {"etiqueta": "B", "nombre": "Ana", "rol": "alumno", "color": "cielo"}]
+
+    def estado(id_):
+        return [(s["texto"], s["hablante_id"], s["hablante_whisper"], s["corregida"], s["movida_con"])
+                for s in db.segmentos(id_)]
+
+    with datos_temporales() as raiz:
+        id_ = pipeline.crear_grabacion(silencio(raiz / "a.wav"), "Python", "2026-12-05", None, None, mover=True)
+        db.guardar_transcripcion(id_, voces, [{"hablante": h, "inicio_s": i, "fin_s": f, "texto": x, "dudosa": d}
+                                              for h, i, f, x, d in datos])
+        db.guardar_ajustes(AJUSTES_GEMINI)
+        f = [s["id"] for s in db.segmentos(id_)]
+        a, b = (h["id"] for h in sorted(db.hablantes(id_), key=lambda h: h["etiqueta"]))
+        respuesta = respuesta_gemini(
+            cambios_voz=[{"id": f[1], "voz_de": f[2]},      # buena
+                         {"id": f[5], "voz_de": f[3]},      # con una dudosa de por medio
+                         {"id": f[0], "voz_de": 99999}, "basura"],
+            mover=[{"id": f[2], "palabras": 2, "a": f[3]}, {"id": f[6], "palabras": 1, "a": f[5]}])
+        with google_falso(respuesta) as (pedidas, _):
+            pipeline.run(id_)
+        assert estado(id_) == [
+            ("Hoy vemos los bucles.", a, None, None, None), ("Sí una pregunta.", b, a, None, None),
+            ("Cuándo se usa while", b, None, "gemini", f[3]),
+            ("pues cuando no sabes cuántas veces.", a, None, "gemini", f[2]),
+            ("ruido", a, None, None, None), ("Gracias.", b, None, None, None),
+            ("Hasta mañana a todos.", a, None, None, None)]
+        assert db.segmentos(id_)[2]["texto_whisper"] == "Cuándo se usa while pues cuando"
+        assert db.segmentos(id_)[2]["inicio_s"] == 8 and db.segmentos(id_)[2]["fin_s"] == 12  # los tiempos no se tocan
+        assert "ruido" not in pedidas[0][2]["contents"][0]["parts"][0]["text"]
+        assert db.grabacion(id_)["estado"] == "listo"
+
+        # Otra pasada con lo mismo (Reintentar, Regenerar): no se acumula nada ni se devuelve lo cambiado
+        antes = estado(id_)
+        with google_falso(respuesta):
+            pipeline.run(id_)
+        assert estado(id_) == antes
+        # Una respuesta con las listas rotas no tira el resumen bueno
+        rota = json.loads(respuesta_gemini()["candidates"][0]["content"]["parts"][1]["text"])
+        rota.update(cambios_voz="mal", mover=[1, None, {"id": "x"}])
+        with google_falso({"modelVersion": "g", "candidates": [{"finishReason": "STOP", "content": {"parts": [
+                {"text": json.dumps(rota)}]}}]}):
+            pipeline.run(id_)
+        assert db.grabacion(id_)["resumen_origen"] == "gemini:g" and estado(id_) == antes
+
+        # Volver al original: la voz y, con el texto, las dos frases del movimiento
+        assert db.volver_al_original(f[1]) and db.volver_al_original(f[2])
+        assert estado(id_)[:4] == [
+            ("Hoy vemos los bucles.", a, None, None, None), ("Sí una pregunta.", a, None, None, None),
+            ("Cuándo se usa while pues cuando", b, None, "mano", None),
+            ("no sabes cuántas veces.", a, None, "mano", None)]
+        assert not db.volver_al_original(f[1])  # ya está como estaba
+        with google_falso(respuesta):  # y Gemini ya no lo repite: es decisión tuya
+            pipeline.run(id_)
+        assert estado(id_)[:4] == [
+            ("Hoy vemos los bucles.", a, None, None, None), ("Sí una pregunta.", a, None, None, None),
+            ("Cuándo se usa while pues cuando", b, None, "mano", None),
+            ("no sabes cuántas veces.", a, None, "mano", None)]
+
+        # Un cambio de voz tuyo también se puede deshacer, y Gemini no lo cambia
+        seg = db.segmentos(id_)[6]
+        db.cambiar_hablante_segmento(seg, b)
+        assert estado(id_)[6] == ("Hasta mañana a todos.", b, a, None, None) and db.segmentos(id_)[6]["voz_a_mano"] == 1
+        with google_falso(respuesta_gemini(cambios_voz=[{"id": f[6], "voz_de": f[5]}])):
+            pipeline.run(id_)
+        assert estado(id_)[6][1:3] == (b, a)
+        assert db.volver_al_original(f[6]) and estado(id_)[6][1:3] == (a, None)
+
+
+def test_deshacer_con_la_otra_frase_editada_o_la_voz_unida():
+    with datos_temporales() as raiz:
+        id_ = pipeline.crear_grabacion(silencio(raiz / "a.wav"), "Python", "2026-12-05", None, None, mover=True)
+        db.guardar_transcripcion(id_, [{"etiqueta": "A", "nombre": "Jesús", "rol": "profesor", "color": "bambu"},
+                                       {"etiqueta": "B", "nombre": "Ana", "rol": "alumno", "color": "cielo"}], [
+            {"hablante": h, "inicio_s": i, "fin_s": i + 4, "texto": x, "dudosa": 0}
+            for h, i, x in [("A", 0, "Dime pues cuando"), ("B", 4, "no sabes cuántas veces"), ("A", 8, "Vale.")]])
+        a, b = (h["id"] for h in sorted(db.hablantes(id_), key=lambda h: h["etiqueta"]))
+        f = [s["id"] for s in db.segmentos(id_)]
+        db.guardar_de_gemini(id_, {}, {"resumen_md": "x"}, {f[2]: b}, speakers.movimientos_validos(
+            db.segmentos(id_), [{"id": f[0], "palabras": 2, "a": f[1]}]))
+        assert [s["texto"] for s in db.segmentos(id_)] == ["Dime", "pues cuando no sabes cuántas veces", "Vale."]
+        db.editar_texto(f[1], "Pues cuando no sepas cuántas veces.")  # el otro lado, a mano
+        marcas = {s["id"]: (s["texto_original"], s["voz_original"]) for s in _anotadas(id_)}
+        assert marcas == {f[0]: (None, None), f[1]: ("no sabes cuántas veces", None),
+                          f[2]: (None, "Jesús")}  # f[0] no puede volver solo: repetiría palabras de f[1]
+        assert db.volver_al_original(f[0]) is False
+        assert db.volver_al_original(f[2]) and [s["hablante_id"] for s in db.segmentos(id_)][2] == a
+        assert db.volver_al_original(f[1])  # deshacer la editada devuelve las dos
+        assert [s["texto"] for s in db.segmentos(id_)] == ["Dime pues cuando", "no sabes cuántas veces", "Vale."]
+        # Una voz que ya no existe: no se restaura, pero tampoco se queda colgada
+        db.guardar_de_gemini(id_, {}, {"resumen_md": "x"}, {f[0]: b})
+        db.unir_hablantes(db.hablantes(id_)[0], b)  # A desaparece dentro de B
+        assert db.volver_al_original(f[0]) is False
+        assert db.segmentos(id_)[0]["hablante_whisper"] is None
+
+
+def _anotadas(id_):
+    segmentos = db.segmentos(id_)
+    speakers.anotar(segmentos, {h["id"]: h for h in db.hablantes(id_)})
+    return segmentos
 
 
 if __name__ == "__main__":

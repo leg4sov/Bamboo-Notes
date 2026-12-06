@@ -12,6 +12,7 @@ DB_PATH = DATA_DIR / "app.db"
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 
 MAX_SUBIDA_BYTES = 500 * 1024 * 1024
+MAX_TEXTO = 1500  # de una frase corregida (a mano o por Gemini)
 EXTENSIONES_AUDIO = {"m4a", "mp3", "wav", "ogg", "opus", "aac", "flac", "webm", "mp4"}
 # Idiomas de clase admitidos (código ISO). Añadir uno = una entrada aquí. El resumen va siempre en español.
 IDIOMAS = {"es": "Español", "ca": "Catalán", "en": "Inglés"}

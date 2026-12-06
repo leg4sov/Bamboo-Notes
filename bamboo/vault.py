@@ -235,7 +235,7 @@ def componer(g: dict, indice: dict) -> str:
     valores = {
         "date": (g["creada_en"] or date.today().isoformat())[:10], "title": _campo(g["titulo"] or "Sin título"), "fecha": g["fecha"],
         "asignatura": _campo(g["asignatura"]), "grupo": _campo(g["grupo"] or ""),
-        "idioma": g["idioma"], "duracion": mmss(g["duracion_s"] or 0), "modelo": _campo(config.OLLAMA_MODEL),
+        "idioma": g["idioma"], "duracion": mmss(g["duracion_s"] or 0), "modelo": _campo((g["resumen_origen"] or "").partition(":")[2] or config.OLLAMA_MODEL),
         "etiquetas": "\n".join(f"  - {e}" for e in etiquetas),
         "resumen": _sin_enlaces(g["resumen_md"] or "").strip(),
         "enlaces": "\n".join(enlaces) or "- (ninguna)",

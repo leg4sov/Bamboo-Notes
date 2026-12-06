@@ -1,11 +1,12 @@
-"""Resumen con Ollama: trocea la transcripción para que quepa en el contexto, resume y une."""
+"""El resumen: con Ollama (trocea la transcripción para que quepa en el contexto, resume y une) o con Gemini,
+que además corrige las palabras mal transcritas."""
 
 import json
 import re
 import urllib.error
 import urllib.request
 
-from bamboo import config
+from bamboo import config, gemini
 from bamboo.speakers import mmss
 
 CARACTERES_POR_TOKEN = 3  # a la baja (medido: ~4,2) para no pasarse nunca del contexto
@@ -13,16 +14,16 @@ RESERVA_SALIDA_TOKENS = 2048
 CONECTORES = {"a", "con", "de", "del", "e", "el", "en", "la", "las", "los", "o", "para", "por", "un", "una", "y"}
 
 
+def _quien(h: dict) -> str:
+    rol = "PROFESOR" if h["rol"] == "profesor" else "[PREGUNTA DE ALUMNO]"
+    return f"{rol} ({h['nombre']})"
+
+
 def lineas_de_turnos(turnos: list[dict], hablantes: dict) -> list[str]:
     lineas = []
     for t in turnos:
-        h = hablantes[t["hablante_id"]]
-        if h["rol"] == "profesor":
-            etiqueta = f"PROFESOR ({h['nombre']})"
-        else:
-            etiqueta = f"[PREGUNTA DE ALUMNO] ({h['nombre']})"
         texto = " ".join(s["texto"] for s in t["segmentos"])
-        lineas.append(f"[{mmss(t['inicio_s'])}] {etiqueta}: {texto}")
+        lineas.append(f"[{mmss(t['inicio_s'])}] {_quien(hablantes[t['hablante_id']])}: {texto}")
     return lineas
 
 
@@ -122,9 +123,24 @@ def quitar_secciones_vacias(md: str) -> str:
     return "".join(s for s in secciones if not vacia(s)).strip()
 
 
+def _vocabulario(vocabulario: str) -> str:
+    return vocabulario.strip() or "(ninguno indicado)"
+
+
+def con_gemini(segmentos: list[dict], hablantes: dict, asignatura: str, vocabulario: str, ajustes: dict) -> dict:
+    """Corrección, título y resumen en una sola petición (gasta una del cupo). Frase a frase, con su id, para poder
+    devolver cada corrección a su sitio. Las reglas del resumen son las mismas de prompts/resumen.txt."""
+    lineas = (f"#{s['id']} [{mmss(s['inicio_s'])}] {_quien(hablantes[s['hablante_id']])}: {s['texto']}"
+              for s in segmentos)
+    prompt = _prompt("gemini", asignatura=asignatura) + "\n" + _prompt(
+        "resumen", vocabulario=_vocabulario(vocabulario), transcripcion="\n".join(lineas))
+    r = gemini.generar(prompt, ajustes)
+    return {**r, "resumen": quitar_secciones_vacias(r["resumen"]), "titulo": limpiar_titulo(r["titulo"])}
+
+
 def resumir(lineas: list[str], vocabulario: str = "") -> str:
     """'vocabulario': términos de la asignatura, para que el modelo reconozca los que Whisper escribió mal."""
-    vocabulario = vocabulario.strip() or "(ninguno indicado)"
+    vocabulario = _vocabulario(vocabulario)
     fijo = len(_prompt("resumen", vocabulario=vocabulario)) // CARACTERES_POR_TOKEN
     presupuesto = config.OLLAMA_NUM_CTX - RESERVA_SALIDA_TOKENS - fijo
     partes = [_generar(_prompt("resumen", vocabulario=vocabulario, transcripcion=trozo), "2m")
