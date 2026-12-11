@@ -36,8 +36,11 @@ by [leg4sov](https://github.com/leg4sov)
 - **Fast review.** "Skip silences" jumps over the pauses (about 20 of 45 minutes in a real class).
 - **Organisation.** Subjects grouped into courses, full-text search across all your classes, and a yearly activity
   calendar.
-- **Obsidian.** Each class is saved as a note in its subject's folder. Links point only to notes that exist, and
-  anything you edit yourself is never overwritten.
+- **Topics.** Group a subject's classes into topics. From a topic, Gemini writes a **PDF** (explanations, diagrams,
+  examples and review questions) and a **tutor prompt** you can paste into another AI, with the paths of your notes
+  so it reads them.
+- **Obsidian.** Each class is saved as a note in its subject's folder, and each topic in a `Temas` folder next to
+  it. Links point only to notes that exist, and anything you edit yourself is never overwritten.
 - **Languages.** Classes in Spanish, Catalan or English. The interface is in English or Spanish. Light and dark themes,
   and it works the same on a phone.
 
@@ -89,6 +92,8 @@ flowchart LR
 - A Hugging Face read token, with the terms of
   [`pyannote/speaker-diarization-community-1`](https://huggingface.co/pyannote/speaker-diarization-community-1)
   accepted.
+- For the topic PDFs, [WeasyPrint](https://weasyprint.org) (installed by `uv`, about 37 MB with its dependencies) with Pango, which a
+  Fedora desktop already has.
 
 ## Quick start
 
@@ -101,11 +106,34 @@ cp .env.example .env   # set your password, BAMBOO_SECRET (openssl rand -hex 32)
 uv run uvicorn bamboo.web:app --host 0.0.0.0 --port 8001
 ```
 
-Open `http://localhost:8001` on the PC, or `http://<PC-IP>:8001` on your phone (same Wi-Fi). Switch the interface
-language under **Settings**.
+Open `http://localhost:8001` on the PC. To use it from your phone, switch **Network** on first (see below). Switch the
+interface language under **Settings**.
 
-**Security:** the web app uses plain HTTP and a single password. Only run it on networks you trust, and don't open
-ports on your router.
+**Security:** the web app uses plain HTTP and a single password. Other devices can't reach it until you open network
+access from the PC, and it closes again when the app does. Don't open ports on your router.
+
+## Run it as a desktop app
+
+Start Bamboo Notes by itself when you log in, and give it its own window:
+
+```bash
+scripts/servicio.sh instalar    # a systemd user service: no sudo, nothing outside your home folder
+```
+
+Then open `http://localhost:8001` in GNOME Web, choose the menu → **Install as web app**, and log in once. Bamboo
+Notes now appears in your app grid with its own icon and window. `scripts/servicio.sh estado` shows whether it is
+running, and `scripts/servicio.sh quitar` removes the service. Logs: `journalctl --user -u bamboo -f`.
+
+## Network access
+
+The server listens on all interfaces, but it **refuses every request that doesn't come from the PC itself** until you
+open network access. It starts closed every time, whatever you did last time.
+
+- **Open or close it** with the *Network* button in the sidebar (above the theme switch) or in **Settings → Network
+  access**. It can only be changed from the PC. When it's open, Settings shows the address to type on your phone.
+- **It closes by itself** about 2 minutes after the last Bamboo Notes page on the PC is closed. If you close the app
+  while uploading audio from your phone, that upload is cut off.
+- It doesn't touch the firewall and uses no extra software.
 
 ## Documentation
 
@@ -120,7 +148,8 @@ ports on your router.
 | 0-3 | Setup, transcription with speakers, upload web app, dashboard, speaker editing | Done |
 | 4 | Subjects and courses, search, Obsidian, home page, themes | Done |
 | 4.1-4.3 | Noise filter, per-word speakers, skip silences, Gemini | Done (Gemini not yet tested with a real key) |
-| 5 | Desktop service and remote access (Tailscale) | Planned |
+| 5 | Desktop service, own window and network access switch (no Tailscale) | Done |
+| 6 | Topics per subject, with a Gemini PDF and tutor prompt | Done |
 
 ## Tests
 

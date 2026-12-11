@@ -125,22 +125,77 @@ def borrar_grupo(id_: int) -> None:
 
 
 def listar(asignatura_id: int | None = None, desde: str = "", hasta: str = "", grupo_id: int | None = None,
-           texto: str = "") -> list[dict]:
+           texto: str = "", tema_id: int | None = None) -> list[dict]:
     """Las grabaciones, la clase más reciente primero. Un filtro vacío no filtra.
     'texto' se busca en el título, el resumen y la transcripción."""
     patron = "%" + texto.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     with conectar() as con:
         return [dict(f) for f in con.execute(
-            "SELECT g.id, g.titulo, g.fecha, g.estado, g.duracion_s, a.nombre AS asignatura, a.color "
-            "FROM grabaciones g JOIN asignaturas a ON a.id = g.asignatura_id "
+            "SELECT g.id, g.titulo, g.fecha, g.estado, g.duracion_s, g.tema_id, t.nombre AS tema, "
+            "a.nombre AS asignatura, a.color FROM grabaciones g JOIN asignaturas a ON a.id = g.asignatura_id "
+            "LEFT JOIN temas t ON t.id = g.tema_id "
             "WHERE (:asignatura IS NULL OR g.asignatura_id = :asignatura) "
-            "AND (:grupo IS NULL OR a.grupo_id = :grupo) "
+            "AND (:grupo IS NULL OR a.grupo_id = :grupo) AND (:tema IS NULL OR g.tema_id = :tema) "
             "AND (:desde = '' OR g.fecha >= :desde) AND (:hasta = '' OR g.fecha <= :hasta) "
             "AND (:texto = '' OR g.titulo LIKE :patron ESCAPE '\\' OR g.resumen_md LIKE :patron ESCAPE '\\' "
             "     OR EXISTS (SELECT 1 FROM segmentos s WHERE s.grabacion_id = g.id AND s.texto LIKE :patron ESCAPE '\\')) "
             "ORDER BY g.fecha DESC, g.id DESC",
-            {"asignatura": asignatura_id, "grupo": grupo_id, "desde": desde, "hasta": hasta,
+            {"asignatura": asignatura_id, "grupo": grupo_id, "tema": tema_id, "desde": desde, "hasta": hasta,
              "texto": texto, "patron": patron})]
+
+
+# --- Temas -----------------------------------------------------------------------------------------------
+def temas(asignatura_id: int) -> list[dict]:
+    """Los temas de una asignatura, por nombre, con cuántas clases tiene cada uno."""
+    with conectar() as con:
+        return [dict(f) for f in con.execute(
+            "SELECT t.*, COUNT(g.id) AS total FROM temas t LEFT JOIN grabaciones g ON g.tema_id = t.id "
+            "WHERE t.asignatura_id = ? GROUP BY t.id ORDER BY t.nombre", (asignatura_id,))]
+
+
+def tema(id_: int) -> dict | None:
+    """El tema con lo de su asignatura que hace falta para su nota del vault y su prompt."""
+    with conectar() as con:
+        fila = con.execute(
+            "SELECT t.*, a.nombre AS asignatura, a.color, a.vocabulario, a.carpeta_vault, a.enlaces, "
+            "gr.nombre AS grupo, gr.enlaces AS enlaces_grupo FROM temas t JOIN asignaturas a ON a.id = t.asignatura_id "
+            "LEFT JOIN grupos gr ON gr.id = a.grupo_id WHERE t.id = ?", (id_,)).fetchone()
+    return dict(fila) if fila else None
+
+
+def crear_tema(asignatura_id: int, nombre: str) -> int:
+    try:
+        with conectar() as con:
+            return con.execute("INSERT INTO temas (asignatura_id, nombre) VALUES (?, ?)",
+                               (asignatura_id, nombre)).lastrowid
+    except sqlite3.IntegrityError as e:
+        raise config.ErrorBamboo("Ya hay otro tema con ese nombre en esta asignatura.") from e
+
+
+def editar_tema(id_: int, **campos) -> None:
+    """Campos escritos en el código (web.py, temas.py), nunca nombres que lleguen del usuario."""
+    asignaciones = ", ".join(f"{c} = ?" for c in campos)
+    try:
+        with conectar() as con:
+            con.execute(f"UPDATE temas SET {asignaciones} WHERE id = ?", (*campos.values(), id_))
+    except sqlite3.IntegrityError as e:
+        raise config.ErrorBamboo("Ya hay otro tema con ese nombre en esta asignatura.") from e
+
+
+def borrar_tema(id_: int) -> None:
+    """Sus clases se quedan, sin tema (ON DELETE SET NULL)."""
+    with conectar() as con:
+        con.execute("DELETE FROM temas WHERE id = ?", (id_,))
+
+
+def poner_tema(grabacion_id: int, tema_id: int | None) -> None:
+    """La clase pasa a ese tema (o se queda sin tema). Solo vale un tema de su propia asignatura."""
+    with conectar() as con:
+        if tema_id is not None and not con.execute(
+                "SELECT 1 FROM temas t JOIN grabaciones g ON g.asignatura_id = t.asignatura_id "
+                "WHERE t.id = ? AND g.id = ?", (tema_id, grabacion_id)).fetchone():
+            raise config.ErrorBamboo("Ese tema no es de la asignatura de esta clase.")
+        con.execute("UPDATE grabaciones SET tema_id = ? WHERE id = ?", (tema_id, grabacion_id))
 
 
 def clase_anterior(g: dict) -> dict | None:
@@ -223,9 +278,9 @@ def grabacion(id_: int) -> dict | None:
     with conectar() as con:
         fila = con.execute(
             "SELECT g.*, a.nombre AS asignatura, a.color, a.vocabulario, a.carpeta_vault, a.enlaces, "
-            "gr.nombre AS grupo, gr.enlaces AS enlaces_grupo FROM grabaciones g "
-            "JOIN asignaturas a ON a.id = g.asignatura_id LEFT JOIN grupos gr ON gr.id = a.grupo_id "
-            "WHERE g.id = ?", (id_,)).fetchone()
+            "gr.nombre AS grupo, gr.enlaces AS enlaces_grupo, t.nombre AS tema, t.vault_path AS tema_vault_path "
+            "FROM grabaciones g JOIN asignaturas a ON a.id = g.asignatura_id LEFT JOIN grupos gr ON gr.id = a.grupo_id "
+            "LEFT JOIN temas t ON t.id = g.tema_id WHERE g.id = ?", (id_,)).fetchone()
     return dict(fila) if fila else None
 
 

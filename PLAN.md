@@ -686,18 +686,13 @@ implementar, comprobar el "hecho cuando", enseñar el resultado y **un commit po
       y copia de las notas en su vault de Obsidian (`vault.py`, D40-D47).
 - **Hecho cuando**: todo el flujo funciona sin tocar la terminal.
 
-### Fase 5 — Escritorio + acceso remoto
-- [ ] `packaging/bamboo.service` (systemd `--user`, `Restart=on-failure`; logs con `journalctl --user -u bamboo`).
-      `KillMode=mixed`: así `stop` avisa solo al servidor y la grabación en curso no queda en `error` (D23).
-- [ ] **Revisar el firewall con Oleg** antes de dejar el servicio permanente: el servidor quedaría arrancado
-      también en redes ajenas.
-- [ ] `packaging/bamboo-notes.sh`: si `/healthz` no responde → `systemctl --user start bamboo`, esperar a que
-      responda, abrir `http://localhost:8001/panel`.
-- [ ] `bamboo-notes.desktop` en `~/.local/share/applications/`, `manifest.webmanifest` (`start_url: /panel`,
-      `display: standalone`) e iconos PNG 192/512 generados desde `logo.svg` (`rsvg-convert`).
-- [ ] README: guía corta de Tailscale (instalar en PC e iPhone, entrar por `http://<nombre-del-pc>:8001`).
-      **[VERIFICAR]** en qué zona de firewalld queda `tailscale0` y si deja pasar el 8001. **No abrir puertos del router.**
-- **Hecho cuando**: abro el panel desde el menú de GNOME y subo un audio desde fuera de casa.
+### Fase 5 — Escritorio + acceso desde la red (sin Tailscale; ver el final del documento: D120-D125)
+- [x] `packaging/bamboo.service` (systemd `--user`, `Restart=on-failure`, `KillMode=mixed` (D23)) y
+      `scripts/servicio.sh` (`verificar`, `instalar`, `quitar`, `estado`).
+- [x] Interruptor «Red» (barra lateral y Ajustes), cerrado de fábrica, solo desde el PC, con cierre automático.
+- [x] `manifest.webmanifest` e iconos PNG 192/512 para «Instalar como aplicación web» de GNOME Web.
+- [ ] **Pendiente de Oleg:** `scripts/servicio.sh instalar` (con el servidor de mano parado) y probar a abrir y cerrar
+      la red desde el móvil. Sustituye al plan de Tailscale y del `.desktop`: sin firewall que tocar.
 
 ---
 
@@ -1338,3 +1333,53 @@ el móvil); un solo menú «Rehacer ▾» con «Regenerar resumen» (o «Reinten
 
 **No probado con un vault real ni con Gemini de verdad:** cuántos enlaces buenos y cuántos sobrantes salen. Conviene exportar
 una clase y mirar su bloque «Notas relacionadas»; si sobran, se afina `GENERICAS` o el tope.
+
+## Fase 5 — Escritorio y acceso desde la red, sin Tailscale (2026-12-09)
+
+Oleg eligió: ventana propia con GNOME Web («Instalar como aplicación web»), servicio al iniciar sesión, y un
+interruptor en la propia app para abrir la red.
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D120 | 2026-12-09 | Sin Tailscale ni cambios de firewall: el servidor escucha en `0.0.0.0` y un filtro previo a la sesión y a todo lo demás responde 403 de texto plano a lo que no venga de este PC mientras la red esté cerrada | el acceso lo decide la app, no la red; con el filtro delante no se sirve ni el login, ni `/static`, ni `/healthz` |
+| D121 | 2026-12-09 | El estado «abierta/cerrada» vive en memoria (`bamboo/red.py`) y empieza cerrado en cada arranque; solo se cambia desde el PC (`127.0.0.1`/`::1`) | un reinicio o un fallo nunca la deja abierta en una red ajena, y el móvil no se abre la puerta a sí mismo |
+| D122 | 2026-12-09 | Las páginas abiertas en el PC mandan un latido cada 30 s (`POST /api/latido`); sin latido durante 2 min la red se cierra sola. Los latidos de otros aparatos no cuentan | «al cerrar la app se cierra» sin un proceso que vigile la ventana; un latido nunca abre |
+| D123 | 2026-12-09 | Servicio `systemd --user` con `uv run --no-sync`, `KillMode=mixed`, `Restart=on-failure`, `WantedBy=default.target`, y `scripts/servicio.sh` que rellena la plantilla y avisa si hay un servidor a mano (`flock` sobre `data/servidor.lock`) | sin `sudo`; sin red al iniciar sesión no hay que sincronizar nada; un segundo servidor no arrancaría (D24) |
+| D124 | 2026-12-09 | La ventana propia es la de GNOME Web con `manifest.webmanifest` (público, `start_url: /inicio`, `standalone`) en vez de un `.desktop` con script | no hay nada propio que mantener; el navegador pide el manifiesto sin cookies |
+| D125 | 2026-12-09 | Iconos 192/512 generados con ImageMagick sobre el fondo de la web (no había `rsvg-convert`) | sin instalar nada; el PNG tiene fondo para que valga como icono «maskable» |
+
+La puerta usa la IP que ve uvicorn: solo hace caso a `X-Forwarded-For` si quien conecta es `127.0.0.1`, así que un aparato de la red
+no puede hacerse pasar por el PC. **Límite conocido:** si algún día se pone un proxy inverso en el propio PC, todas las peticiones parecerían
+locales y la puerta no serviría.
+
+**Verificado (2026-12-09):** pruebas de la web (cerrada: 403 también con sesión válida, en `/static`, `/healthz` y el manifiesto;
+abrir y cerrar solo desde el PC; caducidad por latidos con reloj inyectado; el 403 no cuenta nada) y de lógica (todas las cadenas nuevas
+traducidas). En el navegador integrado, sobre una copia de los datos: barra y Ajustes en claro, oscuro, español, inglés, plegada y móvil,
+sin saltos al cambiar. `systemd-analyze --user verify` da la unidad por correcta. **No probado:** la instalación real del servicio, GNOME Web
+«Instalar como aplicación web», ni el acceso desde un móvil de verdad.
+
+## Fase 6 — Temas con PDF y prompt de tutor (2026-12-09)
+
+Oleg eligió: nota de tema en una carpeta `Temas`, PDF con WeasyPrint, una clase en un solo tema, y el prompt de tutor
+guardado en el tema con botón Copiar.
+
+| # | Fecha | Decisión | Motivo |
+|---|---|---|---|
+| D126 | 2026-12-09 | Tabla `temas` (migración 012) por asignatura, nombre único sin distinguir mayúsculas, y `grabaciones.tema_id` (nulo, `ON DELETE SET NULL`); borrar un tema deja las clases | una clase en un solo tema; borrar no pierde clases |
+| D127 | 2026-12-09 | La nota del tema va en `<carpeta de la asignatura sin «Clases»>/Temas/`, que se crea con la primera nota; mismas reglas que las clases (hash, «Sobrescribir en Obsidian» con copia en `data/copias`, nombre con `(2)` si choca, nunca renombra ni mueve) | no sorprender con carpetas en vaults sin asignaturas con tema |
+| D128 | 2026-12-09 | Cada clase con tema enlaza su nota en «Notas relacionadas»; `candidatas()` excluye la carpeta `Temas` para no ofrecerla a Gemini como tema de la clase | enlaces solo a notas que existen, sin duplicar |
+| D129 | 2026-12-09 | PDF con WeasyPrint (`uv add weasyprint`, ≈37 MB con sus dependencias, casi todo fontTools), una petición a Gemini con JSON `{descripcion, html}`; el HTML pasa una lista blanca (`temas.limpiar_html`: sin scripts, estilos, formularios, `on*`, enlaces que no sean anclas, imágenes que no sean `data:`; SVG en línea permitido) y WeasyPrint solo lee `data:` | lo que escribe Gemini nunca puede pedir nada a internet ni ejecutar nada |
+| D130 | 2026-12-09 | Etiquetas prohibidas sin cierre (`<link>`, `<input>`…) solo se quitan a sí mismas; las que llevan contenido (`<script>`, `<style>`…) se tiran con él | un `<link>` suelto no puede comerse el resto del documento |
+| D131 | 2026-12-09 | El PDF va a la carpeta de descargas del sistema (`xdg-user-dir DOWNLOAD`) o a la de Ajustes (solo desde el PC, tiene que existir y poder escribirse); nombre «{asignatura} - {tema}.pdf», nunca pisa uno existente | es una ruta del PC: no se cambia desde el móvil |
+| D132 | 2026-12-09 | Prompt de tutor: Gemini escribe el texto con el hueco `{{RUTAS}}` y la app pone las rutas reales (nota del tema, notas de clase del vault, `data/notas`, último PDF; solo las que existen); si Gemini no deja el hueco, la lista va al final. Se guarda en el tema | Gemini no ve rutas del PC y no puede inventarlas |
+| D133 | 2026-12-09 | Un solo PDF o prompt a la vez por tema (`temas.ocupado`); el fallo sale en la página del tema con código 400 y no pisa lo guardado | no gastar dos peticiones por un doble clic |
+| D134 | 2026-12-09 | Elegir el tema al subir el audio **no** se hizo: se elige después en la clase | no era imprescindible y el formulario de subida se comparte con el móvil |
+
+**Verificado (2026-12-09):** pruebas de lógica (temas en la base, migración de una base v11 con clases, limpiador de HTML con
+entradas hostiles, PDF con Gemini simulado —empieza por `%PDF`, no pisa, no pide nada a la red con un servidor local que cuenta visitas—,
+carpeta de descargas inválida, prompt con rutas reales, notas del vault, prompts ES/EN con los mismos huecos y viñetas) y de la web
+(crear/renombrar/borrar, asignar desde la clase y desde el tema, PDF y prompt, 403 desde otro aparato, español e inglés). La migración 012
+se aplicó sobre una copia de la base real (11 → 12, clases intactas). En el navegador integrado, sobre una copia: panel, página del tema,
+menú «Tema» de la clase, Ajustes, botón Copiar, error de Gemini sin clave, claro/oscuro y escritorio/móvil, en español e inglés.
+**No probado:** Gemini con una clave de verdad (PDF y prompt solo con respuestas simuladas), el aspecto del PDF con contenido real de Gemini
+(solo con HTML de prueba, que sí se vio bien), abrir la nota del tema en Obsidian de verdad.

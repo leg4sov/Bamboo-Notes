@@ -22,9 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import uvicorn  # noqa: E402
 
-from bamboo import config, db, gemini, i18n, notes, pipeline, speakers, web, worker  # noqa: E402
+from bamboo import config, db, gemini, i18n, notes, pipeline, red, speakers, web, worker  # noqa: E402
 from bamboo.traducciones import EN, IGUALES  # noqa: E402
-from test_logica import datos_temporales, error_http, google_falso, silencio  # noqa: E402
+from test_logica import AJUSTES_GEMINI, _clase_lista, datos_temporales, error_http, google_falso, respuesta_json, silencio  # noqa: E402
 
 CLAVE = "prueba-ñ-" + secrets.token_hex(4)  # inventada para la prueba; con ñ a propósito
 LIMITE = 100_000
@@ -272,9 +272,129 @@ def probar_panel(puerto, sesion):
 
     probar_fase41(ver, enviar)
     probar_aviso_y_retranscribir(ver, enviar)
+    probar_red(puerto, sesion, ver)  # deja la red abierta: las pruebas de abajo hacen de «otro aparato»
     probar_gemini(puerto, sesion, ver, enviar)
     probar_fase4(puerto, sesion, ver, enviar)
     probar_ingles(puerto, sesion, ver, enviar)
+    probar_temas(puerto, sesion, ver, enviar)
+
+
+def probar_temas(puerto, sesion, ver, enviar):
+    """Temas: crear, cambiar de tema una clase (desde ella y desde el tema), PDF y prompt (con Gemini simulado), carpeta
+    de descargas (solo desde este PC) y borrar. Va la última: deja ajustes de Gemini puestos."""
+    assert enviar("/ajustes/idioma", idioma="es")[0] == 303
+    lejos = {**sesion, "Content-Type": "application/x-www-form-urlencoded", "X-Forwarded-For": "192.168.1.50"}
+    asig, otra = db.asignatura("Temas Web")["id"], db.asignatura("Otra de Temas")["id"]
+    descargas = config.DATA_DIR / "descargas-web"
+    descargas.mkdir()
+    db.guardar_ajustes({**AJUSTES_GEMINI, "carpeta_descargas": ""})
+    assert "Nuevo tema" in ver(f"/panel?asignatura={asig}")[2]
+
+    # Crear: el nombre se limpia, no se repite (ni cambiando mayúsculas), y la asignatura tiene que existir
+    estado, destino = enviar(f"/asignatura/{asig}/temas", nombre="  DHCP   <b>x</b> ")
+    t = db.temas(asig)[0]
+    assert (estado, destino) == (303, f"/tema/{t['id']}") and t["nombre"] == "DHCP <b>x</b>" and t["total"] == 0
+    assert enviar(f"/asignatura/{asig}/temas", nombre="dhcp <B>x</B>")[0] == 400
+    assert enviar(f"/asignatura/{asig}/temas", nombre="   ") == (400, "Escribe el nombre del tema.")
+    assert enviar("/asignatura/999/temas", nombre="x")[0] == 404 and enviar("/asignatura/abc/temas", nombre="x")[0] == 422
+    ajeno = db.crear_tema(otra, "De otra")
+    tid = t["id"]
+    panel = ver(f"/panel?asignatura={asig}")[2]
+    assert f'href="/tema/{tid}"' in panel and "DHCP &lt;b&gt;x&lt;/b&gt;" in panel and "De otra" not in panel
+
+    # La página del tema, vacía: escapa el nombre, no deja generar nada y no enseña un prompt
+    estado, _, pagina = ver(f"/tema/{tid}")
+    assert estado == 200 and "&lt;b&gt;x" in pagina and "<b>x</b>" not in pagina
+    assert "Este tema aún no tiene clases" in pagina and 'id="prompt-tutor"' not in pagina and "data-copiar" not in pagina
+    assert re.search(r'action="/tema/\d+/pdf" data-generando>\s*<button class="secundaria" disabled>', pagina)
+    assert ver("/tema/999")[0] == 404 and enviar("/tema/999/pdf")[0] == 404 and enviar("/tema/999/borrar")[0] == 404
+
+    # Cambiar el tema de una clase, desde la clase y desde el tema
+    uno = _clase_lista(config.DATA_DIR, "Temas Web", "Primera", "2026-12-01", "Hablamos de las IP.")
+    dos = _clase_lista(config.DATA_DIR, "Temas Web", "Segunda", "2026-12-03", "Hablamos del DHCP.")
+    tres = _clase_lista(config.DATA_DIR, "Temas Web", "Tercera", "2026-12-05", "Hablamos de DNS.")
+    fuera = _clase_lista(config.DATA_DIR, "Otra de Temas", "De otra", "2026-12-05", "Otra cosa.")
+    assert enviar(f"/grabacion/{uno}/tema", tema=str(tid)) == (303, f"/grabacion/{uno}")
+    assert db.grabacion(uno)["tema_id"] == tid
+    assert enviar(f"/grabacion/{uno}/tema", tema=str(ajeno))[0] == 400 and db.grabacion(uno)["tema_id"] == tid
+    assert enviar(f"/grabacion/{uno}/tema", tema="999")[0] == 400 and enviar(f"/grabacion/{uno}/tema", tema="x")[0] == 400
+    assert enviar("/grabacion/999/tema", tema=str(tid))[0] == 404
+    pagina = ver(f"/grabacion/{uno}")[2]
+    assert 'action="/grabacion/%d/tema"' % uno in pagina and f'href="/tema/{tid}"' in pagina
+    assert enviar(f"/tema/{tid}/clases", clase=str(dos)) == (303, f"/tema/{tid}") and db.grabacion(dos)["tema_id"] == tid
+    assert enviar(f"/tema/{tid}/clases", clase=str(fuera))[0] == 400 and enviar(f"/tema/{tid}/clases", clase="999")[0] == 404
+    assert enviar(f"/tema/{tid}/clases", clase="")[0] == 400
+    pagina = ver(f"/tema/{tid}")[2]
+    assert "Primera" in pagina and "Segunda" in pagina and "Tercera" in pagina  # las dos del tema y la que se puede añadir
+    assert pagina.count('value="%d"' % tres) == 1 and pagina.count('value="%d"' % uno) == 0
+    assert enviar(f"/grabacion/{dos}/tema", tema="") == (303, f"/grabacion/{dos}") and db.grabacion(dos)["tema_id"] is None
+    enviar(f"/tema/{tid}/clases", clase=str(dos))
+    assert [g["id"] for g in db.listar(tema_id=tid)] == [dos, uno]
+    assert enviar(f"/tema/{tid}", nombre="DHCP y más") == (303, f"/tema/{tid}") and db.tema(tid)["nombre"] == "DHCP y más"
+    assert enviar(f"/tema/{tid}", nombre="")[0] == 400 and ">DHCP y más<" in ver(f"/tema/{tid}")[2]
+
+    # Carpeta de descargas: solo desde este PC y solo una carpeta que existe
+    assert pedir(puerto, "POST", "/ajustes/descargas", urlencode({"carpeta": str(descargas)}), lejos)[0] == 403
+    assert enviar("/ajustes/descargas", carpeta=str(descargas / "no-existe"))[0] == 400
+    assert enviar("/ajustes/descargas", carpeta="relativa")[0] == 400 and not db.ajustes().get("carpeta_descargas")
+    assert enviar("/ajustes/descargas", carpeta=str(descargas)) == (303, "/ajustes?guardado=1")
+    assert db.ajustes()["carpeta_descargas"] == str(descargas.resolve()) and str(descargas.resolve()) in ver("/ajustes")[2]
+    assert str(descargas.resolve()) in ver(f"/tema/{tid}")[2]
+
+    # PDF: sin Gemini es un error en la página (no una excepción); con Gemini se guarda y se puede abrir
+    db.guardar_ajustes({"gemini_activo": ""})
+    estado, _, pagina = pedir(puerto, "POST", f"/tema/{tid}/pdf", cabeceras=lejos)
+    assert estado == 400 and "No se pudo generar el PDF" in pagina and "Activa Gemini en Ajustes" in pagina
+    db.guardar_ajustes({"gemini_activo": "1"})
+    html_pdf = "<h2>Qué es</h2><p>" + "El DHCP reparte direcciones IP. " * 12 + "</p>"
+    with google_falso(respuesta_json({"descripcion": "Resumen del tema.", "html": html_pdf})) as (pedidas, _):
+        assert enviar(f"/tema/{tid}/pdf") == (303, f"/tema/{tid}?hecho=pdf") and len(pedidas) == 1
+    pdf = Path(db.tema(tid)["pdf_path"])
+    assert pdf.parent == descargas.resolve() and pdf.name == "Temas Web - DHCP y más.pdf" and pdf.read_bytes()[:4] == b"%PDF"
+    pagina = ver(f"/tema/{tid}?hecho=pdf")[2]
+    assert f"PDF guardado en {pdf}" in pagina and f'href="/tema/{tid}/pdf"' in pagina and "Resumen del tema." not in pagina
+    estado, cabeceras, cuerpo = ver(f"/tema/{tid}/pdf", codificacion="latin-1")
+    assert estado == 200 and cabeceras["content-type"] == "application/pdf" and cuerpo.startswith("%PDF")
+    assert pedir(puerto, "GET", f"/tema/{tid}/pdf")[0] == 303  # sin sesión, al login
+    with google_falso(respuesta_json({"descripcion": "x", "html": "<p>corto</p>"})):
+        estado, _, pagina = pedir(puerto, "POST", f"/tema/{tid}/pdf", cabeceras=lejos)
+    assert estado == 400 and "No se pudo generar el PDF" in pagina and db.tema(tid)["pdf_path"] == str(pdf)
+    pdf.unlink()
+    assert ver(f"/tema/{tid}/pdf")[0] == 404 and "ya no está en esa carpeta" in ver(f"/tema/{tid}")[2]
+    db.editar_tema(tid, pdf_path="/etc/passwd")  # solo se sirven PDF
+    assert ver(f"/tema/{tid}/pdf")[0] == 404
+
+    # Prompt de tutor: se guarda en el tema, se copia con un botón y se reemplaza al volver a generarlo
+    with google_falso(respuesta_json({"prompt": "Eres un tutor de DHCP.\n\n{{RUTAS}}\n\nEmpieza."})) as (pedidas, _):
+        assert enviar(f"/tema/{tid}/prompt") == (303, f"/tema/{tid}?hecho=prompt") and len(pedidas) == 1
+    guardado = db.tema(tid)["prompt_tutor"]
+    assert guardado.startswith("Eres un tutor de DHCP.") and "{{RUTAS}}" not in guardado
+    assert f": {config.DATA_DIR / db.grabacion(uno)['nota_path']}" in guardado
+    pagina = ver(f"/tema/{tid}")[2]
+    assert 'id="prompt-tutor"' in pagina and 'data-copiar="#prompt-tutor"' in pagina and "Volver a generar" in pagina
+    assert html.escape(guardado, quote=False) in pagina.replace("&#39;", "'").replace("&#34;", '"')
+    assert "Se reemplazará el prompt guardado" in pagina
+    with google_falso(respuesta_json({"prompt": "Otro prompt."})):
+        enviar(f"/tema/{tid}/prompt")
+    assert db.tema(tid)["prompt_tutor"].startswith("Otro prompt.")
+    with google_falso(respuesta_json({"otro": 1})):
+        estado, _, pagina = pedir(puerto, "POST", f"/tema/{tid}/prompt", cabeceras=lejos)
+    assert estado == 400 and "No se pudo generar el prompt" in pagina and db.tema(tid)["prompt_tutor"].startswith("Otro prompt.")
+
+    # En inglés
+    assert enviar("/ajustes/idioma", idioma="en")[0] == 303
+    pagina = ver(f"/tema/{tid}")[2]
+    assert "Generate PDF" in pagina and "Tutor prompt" in pagina and "Copy" in pagina and "Generar" not in pagina
+    assert "Where the topic PDFs are saved" in ver("/ajustes")[2]
+    malo = enviar("/ajustes/descargas", carpeta=str(descargas / "no-existe"))
+    assert malo[0] == 400 and "That folder does not exist." in malo[1]
+    assert enviar("/ajustes/idioma", idioma="es")[0] == 303
+
+    # Borrar: las clases se quedan sin tema; el PDF y la nota no se tocan
+    assert enviar(f"/tema/{tid}/borrar") == (303, f"/panel?asignatura={asig}") and db.tema(tid) is None
+    assert db.grabacion(uno)["tema_id"] is None and db.grabacion(uno)["titulo"] == "Primera"
+    assert ver(f"/tema/{tid}")[0] == 404
+    assert db.tema(ajeno) is not None  # el de otra asignatura no se toca
 
 
 def probar_fase41(ver, enviar):
@@ -398,6 +518,73 @@ def probar_aviso_y_retranscribir(ver, enviar):
         pagina = ver(f"/grabacion/{id_}")[2]
         assert pagina.count("data-otra") == botones and pagina.count("data-fragmentos") == 1
     assert enviar(f"/asignatura/{g['asignatura_id']}/borrar")[0] == 303
+
+
+def probar_red(puerto, sesion, ver):
+    """Acceso desde la red: cerrado de fábrica, solo se abre desde este PC y se cierra solo si el PC deja de avisar."""
+    lejos = {**sesion, "Content-Type": "application/x-www-form-urlencoded", "X-Forwarded-For": "192.168.1.50",
+             "Accept-Language": "es"}
+    aqui = {**sesion, "Content-Type": "application/x-www-form-urlencoded"}
+    hora = [1000.0]
+    red.reloj = lambda: hora[0]
+    red.cerrar()
+    try:
+        # Cerrada: nada pasa desde fuera (ni con sesión válida, ni /static, ni /healthz), y el 403 no cuenta nada
+        for ruta in ("/healthz", "/static/style.css", "/login", "/inicio", "/api/red", "/manifest.webmanifest"):
+            estado, cabeceras, texto = pedir(puerto, "GET", ruta, cabeceras=lejos)
+            assert (estado, texto) == (403, "Acceso desde la red cerrado"), ruta
+            assert cabeceras["content-type"].startswith("text/plain") and "set-cookie" not in cabeceras
+        assert pedir(puerto, "GET", "/healthz", cabeceras={"X-Forwarded-For": "192.168.1.50"})[2] == "Network access is closed"
+        assert pedir(puerto, "POST", "/red", urlencode({"estado": "abrir"}), lejos)[0] == 403 and not red.abierta()
+        assert pedir(puerto, "POST", "/api/latido", cabeceras=lejos)[0] == 403
+        assert pedir(puerto, "GET", "/healthz", cabeceras=sesion)[2] == "ok"  # el PC sigue entrando
+
+        # Abrir y cerrar solo desde el PC
+        assert ver("/api/red")[2] == '{"abierta":false,"direccion":null}'
+        assert pedir(puerto, "POST", "/red", urlencode({"estado": "raro"}), aqui)[0] == 400 and not red.abierta()
+        estado, cabeceras, _ = pedir(puerto, "POST", "/red", urlencode({"estado": "abrir", "volver": "/api/red"}), aqui)
+        assert (estado, cabeceras["location"]) == (303, "/api/red") and red.abierta()
+        assert '"abierta":true' in ver("/api/red")[2]
+        assert pedir(puerto, "GET", "/healthz", cabeceras=lejos)[2] == "ok"
+        assert '"direccion":null' in pedir(puerto, "GET", "/api/red", cabeceras=lejos)[2]  # la dirección, solo en el PC
+        r = pedir(puerto, "POST", "/red", urlencode({"estado": "cerrar"}), lejos)
+        assert r[0] == 403 and "propio PC" in r[2] and red.abierta()  # el móvil no se cierra ni se abre la puerta
+
+        # Se cierra sola a los 2 min sin latido del PC; el de otro aparato no cuenta
+        hora[0] += red.TIEMPO_LATIDO_S - 20
+        assert pedir(puerto, "POST", "/api/latido", cabeceras=lejos)[0] == 200
+        hora[0] += 30
+        assert not red.abierta() and pedir(puerto, "GET", "/healthz", cabeceras=lejos)[0] == 403
+        red.abrir()
+        hora[0] += red.TIEMPO_LATIDO_S - 20
+        assert '"abierta":true' in pedir(puerto, "POST", "/api/latido", cabeceras=sesion)[2]
+        hora[0] += 100
+        assert red.abierta()  # el latido del PC la mantuvo
+        assert pedir(puerto, "POST", "/red", urlencode({"estado": "cerrar"}), aqui)[0] == 303 and not red.abierta()
+        assert pedir(puerto, "POST", "/api/latido", cabeceras=sesion)[2].startswith('{"abierta":false')
+        assert not red.abierta()  # un latido no abre
+
+        # La barra y Ajustes: el interruptor solo sale en el PC; el manifiesto es público (sin cookies) y apunta a iconos reales
+        pagina = ver("/ajustes")[2]
+        assert pagina.count("data-red>") == 2 and "Red cerrada" in pagina and 'name="estado" value="abrir"' in pagina
+        assert "http://" not in re.sub(r"https?://(aistudio|localhost)\S*", "", pagina.split("Acceso desde la red", 1)[1].split("</form>")[0])
+        red.abrir()
+        pagina = ver("/ajustes")[2]
+        assert "Red abierta" in pagina and re.search(r"<strong>http://[\d.]+:\d+</strong>", pagina)
+        lejana = pedir(puerto, "GET", "/ajustes", cabeceras=lejos)[2]
+        assert "data-red" not in lejana and "Solo se puede cambiar desde el propio PC." in lejana
+        assert 'name="estado"' not in lejana and "<strong></strong>" not in lejana
+        red.cerrar()
+        r = pedir(puerto, "GET", "/manifest.webmanifest")
+        assert r[0] == 200 and r[1]["content-type"].startswith("application/manifest+json")
+        manifiesto = json.loads(r[2])
+        assert manifiesto["start_url"] == "/inicio" and manifiesto["display"] == "standalone"
+        for icono in manifiesto["icons"]:
+            assert pedir(puerto, "GET", icono["src"], codificacion="latin-1")[0] == 200
+        assert 'rel="manifest"' in ver("/ajustes")[2]
+    finally:
+        red.reloj = time.monotonic
+        red.abrir()
 
 
 def probar_gemini(puerto, sesion, ver, enviar):
@@ -740,6 +927,13 @@ def probar_fase4(puerto, sesion, ver, enviar):
         nota = (v / g["vault_path"]).read_text(encoding="utf-8")
         assert g["vault_path"].startswith("04-Knowledge/Redes/") and "- [[ASIR]]" in nota
         assert "obsidian://open?vault=vault&amp;file=04-Knowledge%2FRedes%2F" in ver("/grabacion/1")[2]
+        # Sobrescribir: botón con aviso; reescribe la misma nota aunque se editara en Obsidian
+        assert 'action="/grabacion/1/vault/sobrescribir" data-confirmar=' in ver("/grabacion/1")[2]
+        (v / g["vault_path"]).write_text("editada a mano", encoding="utf-8")
+        assert "Perderás lo que cambiaste en Obsidian" in ver("/grabacion/1")[2]
+        assert enviar("/grabacion/1/vault/sobrescribir") == (303, "/grabacion/1")
+        assert db.grabacion(1)["vault_path"] == g["vault_path"] and "- [[ASIR]]" in (v / g["vault_path"]).read_text(encoding="utf-8")
+        assert enviar("/grabacion/2/vault/sobrescribir")[0] == 400               # sin nota en el vault
         assert 'value="ASIR" checked' in ver(f"/asignatura/{a}")[2]                      # [[ASIR]] guardado sale marcado
         # Las casillas llegan repetidas (enlaces=...&enlaces=...); el campo oculto vacío permite quitarlas todas
         cuerpo = urlencode([*base.items(), ("carpeta", "04-Knowledge/Redes"), ("enlaces", ""), ("enlaces", "ASIR")])

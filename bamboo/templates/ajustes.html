@@ -35,6 +35,39 @@
   </div>
 </form>
 
+<form class="ajustes" method="post" action="/red"{% if es_pc %} data-auto data-red{% endif %}>
+  <input type="hidden" name="volver" value="/ajustes">
+  <div class="bloques">
+    <section class="bloque pila">
+      <h2>{{ _("Acceso desde la red") }}</h2>
+      {% if es_pc %}
+      <div class="roles" role="radiogroup" aria-label="{{ _("Acceso desde la red") }}">
+        {% for valor, texto in [("abrir", _("Abierto")), ("cerrar", _("Cerrado"))] %}<label><input class="solo-lector" type="radio" name="estado" value="{{ valor }}"{% if (valor == "abrir") == red.abierta %} checked{% endif %}><span>{{ texto }}</span></label>{% endfor %}
+      </div>
+      <p class="ayuda">{{ _("Abierto deja entrar desde otros aparatos de esta red, como el móvil. Cerrado, solo se entra desde este PC. Se cierra solo al cerrar la app del PC, y siempre empieza cerrado.") }}</p>
+      <p class="ayuda" data-red-direccion{% if not red.direccion %} hidden{% endif %}>{{ _("Desde el móvil, abre") }} <strong>{{ red.direccion }}</strong></p>
+      <p class="aviso mal" data-red-aviso{% if not red.abierta %} hidden{% endif %}>{{ _("Si cierras la app en el PC mientras subes un audio desde el móvil, la subida se corta.") }}</p>
+      <noscript><button class="secundaria principal">{{ _("Guardar") }}</button></noscript>
+      {% else %}
+      <p class="ayuda">{{ _("Solo se puede cambiar desde el propio PC.") }}</p>
+      {% endif %}
+    </section>
+  </div>
+</form>
+
+<form class="ajustes" method="post" action="/ajustes/descargas">
+  <div class="bloques">
+    <section class="bloque pila">
+      <h2>{{ _("Carpeta de descargas") }}</h2>
+      {% if not local %}<p class="aviso mal">{{ _("Solo se puede cambiar desde el propio PC.") }}</p>{% endif %}
+      <label class="campo" for="carpeta-descargas">{{ _("Carpeta de los PDF") }}</label>
+      <input id="carpeta-descargas" name="carpeta" value="{{ descargas }}" maxlength="500" spellcheck="false" placeholder="{{ descargas_defecto }}"{% if not local %} disabled{% endif %}>
+      <p class="ayuda">{{ _("Donde se guardan los PDF de los temas. Tiene que ser una carpeta que existe. Si la dejas vacía, se usa la de descargas del sistema:") }} {{ descargas_defecto }}</p>
+    </section>
+  </div>
+  {% if local %}<button class="boton">{{ _("Guardar cambios") }}</button>{% endif %}
+</form>
+
 {# "Probar" y "Quitar" van en su propio formulario: así Enter en una clave guarda, no prueba. #}
 <form id="una-clave" method="post"></form>
 <form class="ajustes" method="post" action="/ajustes/gemini">

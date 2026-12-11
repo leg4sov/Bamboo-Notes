@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_controles.html" import muestra %}
+{% from "_controles.html" import muestra, menu %}
 {% block titulo %}{{ g.titulo or _("Clase") }}{% endblock %}
 {% block scripts %}<script src="/static/grabacion.js?v={{ VERSION }}" defer></script>{% endblock %}
 {% block contenido %}
@@ -21,6 +21,14 @@
     <span class="punto c-{{ g.color }}"></span> {{ g.asignatura }} • {{ g.fecha | fecha }}
     {% if g.duracion_s %}• {{ g.duracion_s | duracion }}{% endif %} • {{ idioma }}
   </p>
+  {% if opciones_tema | length > 1 %}
+  <form class="tema-clase" method="post" action="/grabacion/{{ g.id }}/tema" data-auto>
+    <span class="campo">{{ _("Tema") }}</span>
+    {{ menu("tema", opciones_tema, g.tema_id | string if g.tema_id else "", _("Tema de esta clase")) }}
+    {% if g.tema_id %}<a class="secundaria compacto" href="/tema/{{ g.tema_id }}" title="{{ _("Abrir el tema") }}" aria-label="{{ _("Abrir el tema") }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a>{% endif %}
+    <noscript><button class="secundaria principal">{{ _("Guardar") }}</button></noscript>
+  </form>
+  {% else %}<p class="ayuda"><a href="/panel?asignatura={{ g.asignatura_id }}">{{ _("Crea temas en la asignatura para ordenar sus clases.") }}</a></p>{% endif %}
   {% if not en_marcha %}
   <div class="acciones">
     <details class="desplegable" data-menu>
@@ -59,6 +67,11 @@
       {% if vault.codigo == "ok" %}<a href="{{ vault.abrir }}">{{ vault.texto }}</a>{% else %}{{ vault.texto }}{% endif %}</p>
     {% if vault.enlazadas and vault.codigo in ("ok", "pendiente") %}<p class="ayuda">{{ _("Enlazada con: {}", vault.enlazadas | join(", ")) }}</p>{% endif %}
     {% for f in vault.fallos %}<p class="ayuda">{{ _("Enlace omitido: {}", f) }}</p>{% endfor %}
+    {% if vault.codigo in ("ok", "editada", "falta") %}
+    <form method="post" action="/grabacion/{{ g.id }}/vault/sobrescribir" data-confirmar="{{ _("Se sobrescribirá la nota del vault «{}» con lo que hay ahora en Bamboo (voces, frases y resumen).", g.vault_path) }}{% if vault.codigo == "editada" %} {{ _("Perderás lo que cambiaste en Obsidian (se guarda una copia en data/copias).") }}{% endif %} {{ _("¿Sobrescribir?") }}">
+      <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Sobrescribir en Obsidian") }}</button>
+    </form>
+    {% endif %}
     {% if vault.codigo in ("pendiente", "falta", "editada") %}
     <form method="post" action="/grabacion/{{ g.id }}/vault">
       <button class="secundaria">{{ _("Guardar en el vault") if vault.codigo == "pendiente" else _("Guardar como nota nueva") }}</button>

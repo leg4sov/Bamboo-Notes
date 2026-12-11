@@ -30,6 +30,37 @@ document.addEventListener("submit", (evento) => {
   if (!confirm(texto.replace("{destino}", () => destino))) evento.preventDefault();
 });
 
+// Las peticiones largas a Gemini (PDF y prompt de un tema): mientras dura, los botones se apagan y sale el aviso de espera.
+document.addEventListener("submit", (evento) => {
+  const f = evento.target;
+  if (!f.matches("form[data-generando]") || evento.defaultPrevented) return;
+  setTimeout(() => { for (const b of f.querySelectorAll("button")) b.disabled = true; }, 0);
+  f.querySelector("[data-espera]")?.removeAttribute("hidden");
+});
+// Si se vuelve atrás desde la caché, los botones no se quedan apagados.
+addEventListener("pageshow", (evento) => {
+  if (!evento.persisted) return;
+  for (const b of document.querySelectorAll("form[data-generando] button")) b.disabled = false;
+  for (const e of document.querySelectorAll("form[data-generando] [data-espera]")) e.hidden = true;
+});
+
+// «Copiar»: copia el texto del elemento al que apunta data-copiar. Sin permiso del portapapeles (una página sin https), copia seleccionándolo.
+document.addEventListener("click", async (evento) => {
+  const boton = evento.target.closest("[data-copiar]");
+  if (!boton) return;
+  const origen = document.querySelector(boton.dataset.copiar);
+  try {
+    await navigator.clipboard.writeText(origen.value ?? origen.textContent);
+  } catch {
+    origen.select();
+    document.execCommand("copy");
+  }
+  const etiqueta = boton.querySelector("span");
+  const antes = etiqueta.textContent;
+  etiqueta.textContent = t("Copiado");
+  setTimeout(() => { etiqueta.textContent = antes; }, 1800);
+});
+
 // Los formularios con data-auto (idioma de la interfaz) se envían al elegir.
 document.addEventListener("change", (evento) => evento.target.closest("form[data-auto]")?.requestSubmit());
 
@@ -45,6 +76,42 @@ document.addEventListener("submit", (evento) => {
   setTimeout(() => raiz.classList.remove("cambiando-tema"), 450);
   fetch("/tema", { method: "POST", body: new URLSearchParams({ tema, volver: "/healthz" }) });
 });
+
+// --- Acceso desde la red: el interruptor de la barra y el de Ajustes cambian sin recargar. -------------
+// El PC avisa cada 30 s de que sigue abierto (si no, el servidor cierra la red a los 2 min) y la respuesta
+// pone al día todas las pestañas.
+function pintarRed(red) {
+  const [texto, accion] = red.abierta ? [t("Red abierta"), t("Pulsa para cerrarla")] : [t("Red cerrada"), t("Pulsa para abrirla")];
+  for (const b of document.querySelectorAll(".red-boton")) {
+    b.classList.toggle("abierta", red.abierta);
+    b.value = red.abierta ? "cerrar" : "abrir";
+    b.setAttribute("aria-pressed", String(red.abierta));
+    b.setAttribute("aria-label", `${texto}. ${accion}`);
+    b.title = `${texto}. ${accion}`;
+    b.querySelector("span").textContent = texto;
+  }
+  for (const r of document.querySelectorAll('form[data-red] input[name="estado"]')) r.checked = (r.value === "abrir") === red.abierta;
+  for (const a of document.querySelectorAll("[data-red-aviso]")) a.hidden = !red.abierta;
+  for (const d of document.querySelectorAll("[data-red-direccion]")) {
+    d.hidden = !red.direccion;
+    d.querySelector("strong").textContent = red.direccion ?? "";
+  }
+}
+const pedirRed = (ruta, cuerpo) => fetch(ruta, { method: "POST", body: cuerpo })
+  .then((r) => (r.ok ? r.json() : Promise.reject())).then(pintarRed).catch(() => {});
+
+document.addEventListener("submit", (evento) => {
+  if (!evento.target.matches("form[data-red]")) return;
+  evento.preventDefault();
+  const datos = new FormData(evento.target, evento.submitter);
+  datos.set("volver", "/api/red"); // el servidor contesta con el estado nuevo en JSON
+  pedirRed("/red", new URLSearchParams(datos));
+});
+for (const b of document.querySelectorAll(".red-boton")) {
+  b.setAttribute("aria-label", `${b.textContent.trim()}. ${b.classList.contains("abierta") ? t("Pulsa para cerrarla") : t("Pulsa para abrirla")}`);
+  b.title = b.getAttribute("aria-label");
+}
+if (document.querySelector("form[data-red]")) setInterval(() => pedirRed("/api/latido"), 30000);
 
 const ABIERTOS = "details[data-menu][open], details[data-notas][open]";
 const crear = (clase, texto) => Object.assign(document.createElement("span"), { className: clase, textContent: texto });

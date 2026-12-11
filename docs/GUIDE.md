@@ -27,8 +27,10 @@ uv run uvicorn bamboo.web:app --host 0.0.0.0 --port 8001
 ip -4 -brief addr
 ```
 
-4. On the iPhone, on the same Wi-Fi, open `http://<PC-IP>:8001`. In Voice Memos, use Share → "Save to Files", then
-   pick that file in the web app.
+4. On the PC, open `http://localhost:8001`, log in and switch **Network** on (sidebar, or Settings → Network access).
+   Other devices are refused until you do. See [Network access](#network-access).
+5. On the iPhone, on the same Wi-Fi, open the address Settings shows (`http://<PC-IP>:8001`). In Voice Memos, use
+   Share → "Save to Files", then pick that file in the web app.
 
 You land on the home page. To upload, use **Upload audio**.
 
@@ -36,8 +38,48 @@ Stop the server with `Ctrl+C`. Anything left halfway resumes on the next start. 
 no `--reload`: there is only one GPU.
 
 **Security:** the web app uses plain HTTP, and Fedora Workstation's firewall accepts connections to port 8001 on any
-network you join. Only run the server on trusted networks, use a password you don't reuse anywhere else, and don't
-open ports on your router. Changing `BAMBOO_SECRET` signs every session out.
+network you join. That is why the app itself refuses other devices until you open network access. Even then, use a
+password you don't reuse anywhere else, and don't open ports on your router. Changing `BAMBOO_SECRET` signs every
+session out.
+
+## Run it as a desktop app
+
+The server can start when you log in, and the web app can have its own window.
+
+**1. The service.** From the project folder:
+
+```bash
+scripts/servicio.sh verificar   # checks the unit file without installing anything
+scripts/servicio.sh instalar    # copies it to ~/.config/systemd/user/, enables it and starts it now
+scripts/servicio.sh estado      # service status and the answer of /healthz
+scripts/servicio.sh quitar      # stops, disables and deletes it
+```
+
+It is a systemd **user** service: no `sudo`, and it only runs while you are logged in. Stop a server you started by
+hand first (`Ctrl+C`), because only one can run at a time. If the service fails, `journalctl --user -u bamboo -f`
+shows why. Stopping it (`systemctl --user stop bamboo`) lets a recording that is being processed be resumed on the
+next start, like `Ctrl+C` does.
+
+**2. Its own window.** In GNOME Web, open `http://localhost:8001`, then the menu → **Install as web app**. Log in
+once. The app now has its own window and icon (from `manifest.webmanifest`, which is public so the browser can read
+it without a session). Chrome and other browsers have an equivalent "Install" option.
+
+## Network access
+
+The server listens on all interfaces so the phone can reach it, but a gate in front of everything **rejects every
+request that doesn't come from this PC** while network access is closed: no login page, no static files, nothing.
+The rejected device only sees a one-line plain-text "Network access is closed".
+
+- **Closed by default.** The state lives in memory, so every start (a reboot, a restart, a crash) begins closed.
+- **Open or close it** from the *Network* button in the sidebar (above the sun and moon) or from Settings → Network
+  access. The button shows an amber "Network open" or a grey "Network closed"; folded, it is just the icon. It only
+  works from the PC itself: a phone can't open the door for itself, and gets a 403.
+- **The address for your phone** appears in Settings while it is open.
+- **It closes by itself.** Every Bamboo Notes page open on the PC pings the server every 30 seconds. With no ping for
+  2 minutes (you closed the window or the PC went to sleep), it closes. A phone's pings don't count. If you close the
+  app while a phone is uploading audio, that upload is cut off, and Settings says so.
+- It doesn't change the firewall, and it needs no extra software. The traffic is still plain HTTP, so open it only on
+  networks you trust.
 
 ## The dashboard (on the PC)
 
@@ -79,10 +121,32 @@ open ports on your router. Changing `BAMBOO_SECRET` signs every session out.
 - **Subject settings** (gear icon in Subjects or next to its name): name, course, colour (greens), default language,
   vocabulary (helps Whisper and lets the summary fix those terms) and, for Obsidian, the vault folder and the notes to
   link to. Each course has its own page with its index note (for example `ASIR`).
+- **Topics:** see the next section.
 - **Theme:** sun or moon at the bottom of the sidebar (until you pick one, it follows the system).
 - **Settings** (gear at the bottom): **Interface language** (English or Spanish), **Summary language** (English or
-  Spanish; it applies to new or regenerated summaries) and Gemini.
+  Spanish; it applies to new or regenerated summaries), the **Downloads folder** for topic PDFs and Gemini.
 - While a recording is being processed you can view it but not edit it.
+
+## Topics (on the PC)
+
+A topic groups some classes of one subject, so you can study them together. A class is in one topic at most.
+
+- **Create** one in a subject's page (**New topic**). Put a class in it from the class's **Topic** menu, or from the
+  topic's page (**Add to topic**). Deleting a topic keeps its classes, now without topic.
+- **Topic PDF** (needs Gemini; uses one request): Gemini reads the finished classes of the topic and writes a study PDF
+  in the summary language, with a cover, explanations, diagrams, tables, examples and review questions. It is saved in
+  the **Downloads folder** (the system's by default; change it in Settings, from the PC only, to a folder that
+  exists). A new PDF never replaces an old one: the name gets `(2)`, `(3)`... The page links to the last one. The
+  PDF is built offline: nothing in it is fetched from the internet.
+- **Tutor prompt** (needs Gemini; one request): Gemini writes a prompt to paste into another AI (for example Claude
+  Code on this PC) to be your tutor for the topic: simple explanations first, guiding questions, checking that you
+  understand, and what the teacher said will be in the exam. Bamboo adds, itself, the real paths of the topic note
+  and class notes in Obsidian, the `.md` notes in `data/notas` and the last PDF, so the other AI can read them. It
+  is saved in the topic: **Copy** gives it again without a new request; **Generate again** replaces it.
+- **Obsidian:** the topic is a note in a `Temas` folder next to the subject's `Clases` folder (created with the first
+  topic), with its description, the classes it contains and links to the course, the subject and Bamboo Notes. Each
+  class of the topic links to it in **Related notes**. Same rules as classes: Bamboo keeps it up to date until you
+  edit it, and **Overwrite in Obsidian** replaces it (keeping a copy of yours in `data/copias`).
 
 ## Google Gemini: correct and summarize (optional)
 
@@ -132,7 +196,8 @@ may change):
 Set `VAULT_DIR=~/Documents/MyVault` (your vault's path) in `.env` and restart the server. Classes from a subject with a
 chosen folder are saved there as new notes, following `bamboo/plantilla_clase.md` (or `00-Core/Templates/Clase
 Template.md` if it exists in the vault). They link to the course's and the subject's notes and to the previous class,
-but only if those notes exist. If you edit, move or delete the note in Obsidian, Bamboo Notes leaves it alone.
+but only if those notes exist. If you edit, move or delete the note in Obsidian, Bamboo Notes leaves it alone. Topics
+get their own notes in a `Temas` folder next to `Clases`.
 
 Preview a note without writing anything: `uv run python -m bamboo.vault <id>`.
 
@@ -162,8 +227,8 @@ uv run python tests/test_web.py
 
 ## Status
 
-Phases 0 to 4.3 are built (4.3, Gemini, not yet tested with a real key). Next: phase 5 (desktop service and remote
-access). Still to do: testing with real Catalan audio.
+Phases 0 to 6 are built (Gemini, including the topic PDF and tutor prompt, not yet tested with a real key). Still to
+do: testing with real Catalan audio.
 
 Requirements: `ffmpeg`, `uv`, Ollama (`sudo systemctl enable --now ollama`) and a Hugging Face read token with the
 terms of `pyannote/speaker-diarization-community-1` accepted. Summary model:

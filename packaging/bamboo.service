@@ -1,0 +1,16 @@
+# Plantilla de la unidad de usuario de Bamboo Notes. scripts/servicio.sh cambia @PROYECTO@ y @UV@ por las rutas reales.
+[Unit]
+Description=Bamboo Notes (notas de clase)
+
+[Service]
+WorkingDirectory=@PROYECTO@
+# --no-sync: al iniciar sesión puede no haber red, y no hay nada que sincronizar.
+# Escucha en 0.0.0.0, pero la app rechaza todo lo que no venga de este PC mientras «Red» está cerrada (D120).
+ExecStart=@UV@ run --no-sync uvicorn bamboo.web:app --host 0.0.0.0 --port 8001
+Restart=on-failure
+RestartSec=5
+# «stop» avisa solo al servidor: así la grabación en curso no queda en «error» (D23).
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

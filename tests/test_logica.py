@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from bamboo import config, db, gemini, i18n, notes, pipeline, speakers, summarize, worker  # noqa: E402
+from bamboo import config, db, gemini, i18n, notes, pipeline, speakers, summarize, temas, worker  # noqa: E402
 from bamboo.traducciones import EN, IGUALES  # noqa: E402
 
 
@@ -669,6 +669,15 @@ def test_enlaces_automaticos():
         assert "[[ASIR]]" not in vault.componer(db.grabacion(uno), vault._indice())
         (v / "04-Knowledge/ASIR.md").unlink()
 
+        # La nota del proyecto («Bamboo Notes»), si existe y es única, va tras las carpetas de arriba
+        (v / "02-Projects/Bamboo Notes").mkdir(parents=True)
+        (v / "02-Projects/Bamboo Notes/Bamboo Notes.md").write_text("x", encoding="utf-8")
+        texto = vault.componer(db.grabacion(uno), vault._indice())
+        assert re.findall(r"^- \[\[([^\]]+)\]\]", texto, re.M)[:2] == ["ASIR", "Bamboo Notes"], texto
+        (v / "01-Inbox/Bamboo Notes.md").write_text("x", encoding="utf-8")               # repetida: no se enlaza
+        assert "Bamboo Notes]]" not in vault.componer(db.grabacion(uno), vault._indice())
+        (v / "01-Inbox/Bamboo Notes.md").unlink()
+
         # Exportar elige los temas de una clase antigua (sin 'enlaces_auto') con la regla local y los guarda
         dos = clase("Nginx", "## Resumen\nSe configura Nginx.", "2026-12-06")
         db.actualizar_grabacion(dos, enlaces_auto=None)
@@ -889,10 +898,29 @@ def test_vault():
         notes.escribir(uno)
         assert (v / g1["vault_path"]).read_text(encoding="utf-8") == "mío"
         assert vault.estado(db.grabacion(uno))[0] == "editada"
+        # "Sobrescribir en Obsidian": la misma nota con lo de Bamboo, y una copia de lo que había en data/copias
+        vault.exportar(uno, sobrescribir=True)
+        assert db.grabacion(uno)["vault_path"] == g1["vault_path"] and vault.estado(db.grabacion(uno))[0] == "ok"
+        assert "# Otro título" in (v / g1["vault_path"]).read_text(encoding="utf-8")
+        copias = list((config.DATA_DIR / "copias").glob("*.md"))
+        assert len(copias) == 1 and copias[0].read_text(encoding="utf-8") == "mío"
+        vault.exportar(uno, sobrescribir=True)                         # sin cambios de Oleg: no hace falta otra copia
+        assert len(list((config.DATA_DIR / "copias").glob("*.md"))) == 1
+        for malo in ("../fuera.md", "04-Knowledge/Redes/no-existe/x.md"):  # fuera del vault o carpeta borrada
+            db.actualizar_grabacion(uno, vault_path=malo)
+            try:
+                vault.exportar(uno, sobrescribir=True)
+                raise AssertionError(malo)
+            except config.ErrorBamboo:
+                pass
+        db.actualizar_grabacion(uno, vault_path=g1["vault_path"])
         # Borrada o movida: no se vuelve a crear sola; el botón crea una nueva con otro nombre
         (v / g2["vault_path"]).unlink()
         notes.escribir(dos)
         assert not (v / g2["vault_path"]).exists() and vault.estado(db.grabacion(dos))[0] == "falta"
+        vault.exportar(dos, sobrescribir=True)                             # sobrescribir la vuelve a crear en su sitio
+        assert (v / g2["vault_path"]).is_file() and vault.estado(db.grabacion(dos))[0] == "ok"
+        (v / g2["vault_path"]).unlink()
         vault.exportar(dos, nueva=True)
         assert db.grabacion(dos)["vault_path"] == g2["vault_path"]  # el nombre quedó libre
         vault.exportar(dos, nueva=True)
@@ -1075,6 +1103,389 @@ def _en(funcion):
         return funcion()
     finally:
         i18n.fijar("es")
+
+
+def respuesta_json(datos: dict):
+    """Lo que devuelve Google cuando se le pide un JSON libre (PDF y prompt de un tema)."""
+    return {"modelVersion": "gemini-9-flash", "candidates": [{"finishReason": "STOP", "content": {"parts": [
+        {"text": json.dumps(datos)}]}}]}
+
+
+def _clase_lista(raiz, asignatura, titulo, fecha, texto, tema_id=None):
+    """Una clase terminada, con transcripción y resumen, y su nota de data/notas (y la del vault, si la asignatura la tiene)."""
+    id_ = pipeline.crear_grabacion(silencio(raiz / "a.wav"), asignatura, fecha, titulo, None, mover=True)
+    db.guardar_transcripcion(id_, [{"etiqueta": "A", "nombre": "Jesús", "rol": "profesor", "color": "bambu"}],
+                             [{"hablante": "A", "inicio_s": 0, "fin_s": 5, "texto": texto}])
+    db.actualizar_grabacion(id_, estado="listo", resumen_md=f"## Resumen\n{texto} Cae en el examen.", resumen_idioma="es")
+    if tema_id:
+        db.poner_tema(id_, tema_id)
+    notes.escribir(id_)
+    return id_
+
+
+def test_temas_en_la_base():
+    with datos_temporales():
+        redes, python = db.asignatura("Redes"), db.asignatura("Python")
+        dhcp = db.crear_tema(redes["id"], "DHCP")
+        assert db.crear_tema(python["id"], "DHCP")  # el mismo nombre en otra asignatura vale
+        for repetido in ("DHCP", "dhcp"):  # dentro de una asignatura no se repite, ni cambiando mayúsculas
+            try:
+                db.crear_tema(redes["id"], repetido)
+                raise AssertionError(repetido)
+            except config.ErrorBamboo:
+                pass
+        dns = db.crear_tema(redes["id"], "DNS")
+        try:
+            db.editar_tema(dns, nombre="dhcp")
+            raise AssertionError("renombrar")
+        except config.ErrorBamboo:
+            pass
+        db.editar_tema(dns, nombre="DNS y zonas")
+        uno = pipeline.crear_grabacion(silencio(Path(tempfile.mkdtemp()) / "a.wav"), "Redes", "2026-12-01", "Uno", None, mover=True)
+        otra = pipeline.crear_grabacion(silencio(Path(tempfile.mkdtemp()) / "a.wav"), "Python", "2026-12-01", "Otra", None, mover=True)
+        db.poner_tema(uno, dhcp)
+        assert db.grabacion(uno)["tema"] == "DHCP" and db.grabacion(uno)["tema_id"] == dhcp
+        assert [(t["nombre"], t["total"]) for t in db.temas(redes["id"])] == [("DHCP", 1), ("DNS y zonas", 0)]
+        assert [g["id"] for g in db.listar(tema_id=dhcp)] == [uno] and db.listar(tema_id=dhcp)[0]["tema"] == "DHCP"
+        try:  # una clase solo puede estar en temas de su asignatura
+            db.poner_tema(otra, dhcp)
+            raise AssertionError("otra asignatura")
+        except config.ErrorBamboo:
+            pass
+        db.poner_tema(uno, dns)  # un solo tema: cambiar mueve la clase
+        assert [t["total"] for t in db.temas(redes["id"])] == [0, 1]
+        db.borrar_tema(dns)  # la clase se queda, sin tema
+        assert db.grabacion(uno)["tema_id"] is None and db.grabacion(uno)["tema"] is None
+        db.poner_tema(uno, dhcp)
+        db.poner_tema(uno, None)
+        assert db.grabacion(uno)["tema_id"] is None
+
+
+def test_migracion_de_temas():
+    """Una base de la versión anterior (con clases) pasa a la nueva sin perder nada."""
+    import sqlite3
+    with datos_temporales() as raiz:
+        config.DB_PATH.unlink()
+        con = sqlite3.connect(config.DB_PATH)
+        for sql in sorted(db.MIGRACIONES.glob("*.sql")):
+            numero = int(sql.name.split("_")[0])
+            if numero < 12:
+                con.executescript(f"BEGIN;\n{sql.read_text()}\nPRAGMA user_version = {numero};\nCOMMIT;")
+        con.execute("INSERT INTO asignaturas (nombre, color) VALUES ('Redes', 'bambu')")
+        con.execute("INSERT INTO grabaciones (uuid, ext, asignatura_id, fecha) VALUES ('u', 'wav', 1, '2026-12-01')")
+        con.commit()
+        con.close()
+        db.init()
+        g = db.grabacion(1)
+        assert g["tema_id"] is None and g["asignatura"] == "Redes"
+        with db.conectar() as con:
+            assert con.execute("PRAGMA user_version").fetchone()[0] >= 12
+        t = db.crear_tema(1, "DHCP")
+        db.poner_tema(1, t)
+        with db.conectar() as con:
+            con.execute("DELETE FROM grabaciones")
+            con.execute("DELETE FROM asignaturas WHERE id = 1")  # sus temas se van con ella
+        assert db.tema(t) is None
+
+
+def test_limpiar_html():
+    bueno = '<h2>Título</h2><p class="x">Hola <strong>mundo</strong> y &lt;script&gt;</p><table><tr><td colspan="2">a</td></tr></table>'
+    assert temas.limpiar_html(bueno) == '<h2>Título</h2><p class="x">Hola <strong>mundo</strong> y &lt;script&gt;</p>' \
+        '<table><tr><td colspan="2">a</td></tr></table>'
+    peligroso = (
+        '<script>alert(1)</script><p onclick="x()" style="color:red" ONMOUSEOVER=y>a'
+        '<a href="http://malo.example/x">enlace</a><a href="javascript:alert(1)">js</a><a href="#ancla">ancla</a></p>'
+        '<iframe src="http://x"></iframe><img src="http://127.0.0.1:9/x.png"><img src="data:image/png;base64,AAAA" alt="ok">'
+        '<img src="data:image/svg+xml;base64,AAAA"><link rel="stylesheet" href="http://x"><style>p{background:url(http://x)}</style>'
+        '<form action="http://x"><input name="a"></form><object data="x"></object>'
+        '<SVG VIEWBOX="0 0 9 9" ONLOAD="x()" xmlns="http://www.w3.org/2000/svg"><rect x="1" fill="url(http://malo/x)" stroke="url(#a)"/>'
+        '<image href="http://x/y.png"/><use href="http://x/y.svg#a"/><foreignObject><p>dentro</p></foreignObject>'
+        '<a href="#x"><circle r="2" style="fill:url(http://x)"/></a><text x="1">Texto</text></SVG>fin<script>sin cerrar')
+    limpio = temas.limpiar_html(peligroso)
+    for malo in ("script", "alert", "onclick", "onload", "onmouseover", "style", "http", "javascript", "iframe", "<link",
+                 "<form", "<input", "<object", "<image", "<use", "foreignobject", "dentro", "image/svg", "xmlns", "<img>"):
+        assert malo not in limpio.lower(), (malo, limpio)
+    assert '<a href="#ancla">ancla</a>' in limpio and '<img src="data:image/png;base64,AAAA" alt="ok">' in limpio
+    assert '<svg viewbox="0 0 9 9"><rect x="1" stroke="url(#a)"></rect>' in limpio
+    assert '<text x="1">Texto</text></svg>fin' in limpio
+    assert temas.limpiar_html("<div><p>sin cerrar<b>negrita") == "<div><p>sin cerrar<b>negrita</b></p></div>"
+    assert temas.limpiar_html("<script><script>x</script>y</script>z") == "yz"  # como el navegador: el script acaba en el primer </script>
+    assert temas.limpiar_html("<p>a</p></div></svg>b") == "<p>a</p>b"
+
+
+def test_carpeta_de_descargas():
+    with datos_temporales() as raiz:
+        buena = raiz / "descargas"
+        buena.mkdir()
+        assert temas.validar_carpeta(f"  {buena} ") == buena.resolve()
+        assert temas.carpeta_descargas({"carpeta_descargas": str(buena)}) == buena.resolve()
+        (raiz / "archivo.txt").write_text("x")
+        solo_lectura = raiz / "lectura"
+        solo_lectura.mkdir()
+        solo_lectura.chmod(0o500)
+        try:
+            for mala in ("", "   ", "relativa/carpeta", str(raiz / "no-existe"), str(raiz / "archivo.txt"), "no\0cero",
+                         *([str(solo_lectura)] if solo_lectura.stat().st_uid != 0 else [])):
+                try:
+                    temas.validar_carpeta(mala)
+                    raise AssertionError(repr(mala))
+                except config.ErrorBamboo:
+                    pass
+        finally:
+            solo_lectura.chmod(0o700)
+        assert temas.carpeta_por_defecto().is_absolute()
+        # Nunca pisa un PDF que ya está (ni con un nombre con barras)
+        uno = temas.guardar_sin_pisar(buena, "Redes - DHCP/../x", b"%PDF-uno")
+        dos = temas.guardar_sin_pisar(buena, "Redes - DHCP/../x", b"%PDF-dos")
+        assert uno.parent == dos.parent == buena and uno != dos and uno.read_bytes() == b"%PDF-uno"
+        assert dos.name == uno.stem + " (2).pdf" and sorted(p.name for p in buena.iterdir()) == sorted([uno.name, dos.name])
+
+
+def test_pdf_sin_red():
+    """WeasyPrint no pide nada a internet aunque el HTML lo intente: solo lee direcciones data:."""
+    import http.server
+    import threading
+    visitas = []
+
+    class Cuenta(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            visitas.append(self.path)
+            self.send_response(404)
+            self.end_headers()
+
+        log_message = lambda *a: None
+
+    servidor = http.server.HTTPServer(("127.0.0.1", 0), Cuenta)
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{servidor.server_port}"
+        cuerpo = (f'<img src="{url}/a.png"><link rel="stylesheet" href="{url}/b.css"><style>@import "{url}/c.css";'
+                  f'p {{ background: url({url}/d.png) }}</style><p>Texto</p><img src="file:///etc/hostname">')
+        pdf = temas.construir_pdf("DHCP", "Redes", cuerpo, "es")
+    finally:
+        servidor.shutdown()
+    assert pdf.startswith(b"%PDF") and not visitas, visitas
+
+
+def test_pdf_del_tema():
+    with datos_temporales() as raiz:
+        descargas = raiz / "descargas"
+        descargas.mkdir()
+        redes = db.asignatura("Redes")
+        db.editar_asignatura(redes["id"], vocabulario="DHCP, Netplan")
+        tema = db.crear_tema(redes["id"], "DHCP y direccionamiento")
+        sin_clases = temas.clases_listas(tema)
+        assert sin_clases == []
+        _clase_lista(raiz, "Redes", "Intro DHCP", "2026-12-03", "Segunda sobre DHCP.", tema)
+        _clase_lista(raiz, "Redes", "Direcciones", "2026-12-01", "Primera sobre direcciones.", tema)
+        _clase_lista(raiz, "Redes", "Sin tema", "2026-12-05", "Otro asunto.")
+        assert [g["titulo"] for g in temas.clases_listas(tema)] == ["Direcciones", "Intro DHCP"]  # por fecha, solo las del tema
+        html = ("<h2>Qué es</h2><p>" + "El DHCP reparte direcciones IP. " * 12 + "</p><script>alert(1)</script>"
+                '<figure class="esquema"><svg viewBox="0 0 200 100" onload="x()"><rect width="100" height="50"/></svg></figure>')
+        respuesta = respuesta_json({"descripcion": "Trata de [[DHCP]] y de las IP.", "html": html})
+
+        def generar(**ajustes):
+            db.guardar_ajustes({**AJUSTES_GEMINI, "carpeta_descargas": str(descargas), **ajustes})
+            with google_falso(respuesta) as (pedidas, _):
+                return temas.generar_pdf(tema), pedidas
+
+        ruta, pedidas = generar()
+        assert len(pedidas) == 1 and ruta.parent == descargas.resolve() and ruta.suffix == ".pdf"
+        assert ruta.read_bytes().startswith(b"%PDF") and ruta.name == "Redes - DHCP y direccionamiento.pdf"
+        enviado = pedidas[0][2]["contents"][0]["parts"][0]["text"]
+        assert enviado.index("Primera sobre direcciones") < enviado.index("Segunda sobre DHCP")  # en orden
+        assert "Otro asunto" not in enviado and "DHCP, Netplan" in enviado and "{{" not in enviado
+        assert "[00:00] PROFESOR (Jesús): Primera sobre direcciones." in enviado and "«Redes»" in enviado
+        assert str(raiz) not in enviado  # Gemini no ve rutas del PC
+        t = db.tema(tema)
+        assert t["pdf_path"] == str(ruta) and t["pdf_fecha"] and t["descripcion"] == "Trata de DHCP y de las IP."
+        otra, _ = generar()  # otro PDF: no pisa el anterior
+        assert otra.name == "Redes - DHCP y direccionamiento (2).pdf" and ruta.is_file() and db.tema(tema)["pdf_path"] == str(otra)
+
+        # Los fallos no gastan una petición (o no dejan nada a medias)
+        for ajustes, texto in (({"carpeta_descargas": str(raiz / "no-existe")}, "no existe"),
+                               ({"gemini_activo": ""}, "Gemini")):
+            db.guardar_ajustes({**AJUSTES_GEMINI, "carpeta_descargas": str(descargas), **ajustes})
+            with google_falso() as (pedidas, _):
+                try:
+                    temas.generar_pdf(tema)
+                    raise AssertionError(texto)
+                except config.ErrorBamboo as e:
+                    assert texto in str(e) and not pedidas
+        db.guardar_ajustes({**AJUSTES_GEMINI, "carpeta_descargas": str(descargas)})
+        for malo in (respuesta_json({"descripcion": "x", "html": "<p>corto</p>"}), respuesta_json({"descripcion": "x"}),
+                     respuesta_json({"html": 7, "descripcion": "x"})):
+            with google_falso(malo):
+                try:
+                    temas.generar_pdf(tema)
+                    raise AssertionError("respuesta mala")
+                except config.ErrorBamboo:
+                    pass
+        assert sorted(p.name for p in descargas.iterdir()) == sorted([ruta.name, otra.name])
+        vacio = db.crear_tema(redes["id"], "Vacío")
+        try:
+            with google_falso():
+                temas.generar_pdf(vacio)
+            raise AssertionError("sin clases")
+        except config.ErrorBamboo as e:
+            assert "clases terminadas" in str(e)
+        # Una sola petición a la vez por tema
+        with temas.ocupado(tema, "pdf"):
+            try:
+                with temas.ocupado(tema, "pdf"):
+                    raise AssertionError("doble")
+            except config.ErrorBamboo:
+                pass
+            with temas.ocupado(tema, "prompt"):
+                pass
+        with temas.ocupado(tema, "pdf"):
+            pass
+
+
+def _vault_con_temas(raiz):
+    v = raiz / "vault"
+    for nota in ("04-Knowledge/ASIR/ASIR.md", "04-Knowledge/ASIR/Redes/Redes.md", "04-Knowledge/Bamboo Notes.md"):
+        (v / nota).parent.mkdir(parents=True, exist_ok=True)
+        (v / nota).write_text("x", encoding="utf-8")
+    (v / "04-Knowledge/ASIR/Redes/Clases").mkdir(parents=True)
+    config.VAULT_DIR = v
+    a = db.asignatura("Redes")
+    db.editar_asignatura(a["id"], carpeta_vault="04-Knowledge/ASIR/Redes/Clases", grupo_id=db.grupo_id("ASIR"))
+    db.editar_grupo(db.grupo_id("ASIR"), "ASIR", "ASIR")
+    return v, a
+
+
+def test_temas_en_el_vault():
+    from bamboo import vault
+    with datos_temporales() as raiz:
+        v, a = _vault_con_temas(raiz)
+        uno = _clase_lista(raiz, "Redes", "Intro DHCP", "2026-12-01", "Hola.")
+        dos = _clase_lista(raiz, "Redes", "Direcciones", "2026-12-03", "Adiós.")
+        temas_dir = v / "04-Knowledge/ASIR/Redes/Temas"
+        assert not temas_dir.exists()                      # la carpeta no aparece hasta que hay una nota de tema
+        t = db.crear_tema(a["id"], "DHCP: [1]")
+        vault.sincronizar_tema(t)
+        tema = db.tema(t)
+        assert tema["vault_path"] == "04-Knowledge/ASIR/Redes/Temas/DHCP 1.md" and temas_dir.is_dir()
+        texto = (v / tema["vault_path"]).read_text(encoding="utf-8")
+        assert texto.startswith("---\ntype: knowledge\n") and "# DHCP: [1]" in texto.replace("\\", "")
+        assert all(f"- [[{n}]]" in texto for n in ("ASIR", "Redes", "Bamboo Notes")) and "## Clases\n\n- (ninguna)" in texto
+        assert "(Todavía no se ha generado.)" in texto and vault.estado(tema)[0] == "ok"
+        assert "DHCP 1" not in [c.stem for c in vault.candidatas(db.grabacion(uno))]  # las notas de tema no se ofrecen a Gemini
+
+        # Las clases del tema: la nota del tema las enlaza y cada clase enlaza el tema
+        notas = {i: db.grabacion(i)["vault_path"] for i in (uno, dos)}
+        assert "[[DHCP 1]]" not in (v / notas[uno]).read_text(encoding="utf-8")
+        for id_ in (uno, dos):
+            db.poner_tema(id_, t)
+            vault.sincronizar(id_)
+        vault.sincronizar_tema(t)
+        texto = (v / tema["vault_path"]).read_text(encoding="utf-8")
+        assert f"- [[{Path(notas[uno]).stem}]]\n- [[{Path(notas[dos]).stem}]]" in texto
+        assert "- [[DHCP 1]]" in (v / notas[uno]).read_text(encoding="utf-8")
+        assert "[[DHCP 1]]" in (v / notas[dos]).read_text(encoding="utf-8")
+        assert "DHCP 1" in " ".join(vault.nombres_enlazados(vault.enlaces_de(db.grabacion(uno), vault._indice())[0]))
+
+        # La descripción y el PDF salen en la nota; la nota la actualiza Bamboo mientras nadie la toque
+        db.editar_tema(t, descripcion="Trata de [[Falsa]] y DHCP.", pdf_path="/home/x/Redes - DHCP.pdf", pdf_fecha="2026-12-09")
+        vault.sincronizar_tema(t)
+        texto = (v / tema["vault_path"]).read_text(encoding="utf-8")
+        assert r"Trata de \[\[Falsa]] y DHCP." in texto and "`/home/x/Redes - DHCP.pdf` (2026-12-09)" in texto
+        # Si se borra una clase, la nota deja de listarla (sin enlace roto)
+        db.poner_tema(dos, None)
+        vault.sincronizar_tema(t)
+        assert Path(notas[dos]).stem not in (v / tema["vault_path"]).read_text(encoding="utf-8")
+
+        # Editada en Obsidian: no se toca. Sobrescribir sí, con copia de lo editado
+        ruta = v / tema["vault_path"]
+        ruta.write_text(ruta.read_text(encoding="utf-8") + "\nMi apunte.\n", encoding="utf-8")
+        assert vault.estado(db.tema(t))[0] == "editada"
+        db.editar_tema(t, descripcion="Otra descripción.")
+        vault.sincronizar_tema(t)
+        assert "Mi apunte." in ruta.read_text(encoding="utf-8") and "Otra descripción." not in ruta.read_text(encoding="utf-8")
+        vault.exportar_tema(t, sobrescribir=True)
+        assert "Mi apunte." not in ruta.read_text(encoding="utf-8") and "Otra descripción." in ruta.read_text(encoding="utf-8")
+        copias = list((config.DATA_DIR / "copias").glob("* - DHCP 1.md"))
+        assert len(copias) == 1 and "Mi apunte." in copias[0].read_text(encoding="utf-8")
+        assert vault.estado(db.tema(t))[0] == "ok"
+        # Movida o borrada: Bamboo no la vuelve a crear sola; sobrescribir sí, en el mismo sitio
+        ruta.unlink()
+        vault.sincronizar_tema(t)
+        assert not ruta.exists() and vault.estado(db.tema(t))[0] == "falta"
+        vault.exportar_tema(t, sobrescribir=True)
+        assert ruta.is_file()
+        # Un nombre que ya existe en el vault: se numera, nunca dos notas con el mismo nombre
+        (v / "04-Knowledge/ASIR/Redes/Teoría.md").write_text("x", encoding="utf-8")
+        otro = db.crear_tema(a["id"], "Teoría")
+        vault.sincronizar_tema(otro)
+        assert db.tema(otro)["vault_path"] == "04-Knowledge/ASIR/Redes/Temas/Teoría (2).md"
+        # Sin carpeta de vault en la asignatura: no se crea nada
+        db.editar_asignatura(a["id"], carpeta_vault="")
+        sin = db.crear_tema(a["id"], "Sin carpeta")
+        vault.sincronizar_tema(sin)
+        assert db.tema(sin)["vault_path"] is None
+        # En inglés, el texto fijo de la nota también
+        db.editar_asignatura(a["id"], carpeta_vault="04-Knowledge/ASIR/Redes/Clases")
+        db.guardar_ajustes({"idioma_resumen": "en"})
+        ingles = db.crear_tema(a["id"], "English topic")
+        vault.sincronizar_tema(ingles)
+        nota = (v / db.tema(ingles)["vault_path"]).read_text(encoding="utf-8")
+        assert "## Classes" in nota and "## Related notes" in nota and "(Not generated yet.)" in nota and "## Clases" not in nota
+
+
+def test_prompt_de_tutor():
+    with datos_temporales() as raiz:
+        v, a = _vault_con_temas(raiz)
+        db.editar_asignatura(a["id"], vocabulario="DHCP")
+        t = db.crear_tema(a["id"], "DHCP")
+        uno = _clase_lista(raiz, "Redes", "Intro DHCP", "2026-12-01", "Hola DHCP.", t)
+        _clase_lista(raiz, "Redes", "Sin vault aún", "2026-12-02", "Segunda.", t)
+        from bamboo import vault
+        vault.sincronizar_tema(t)
+        pdf = raiz / "Redes - DHCP.pdf"
+        pdf.write_bytes(b"%PDF-x")
+        db.editar_tema(t, pdf_path=str(pdf), pdf_fecha="2026-12-09")
+        db.guardar_ajustes(AJUSTES_GEMINI)
+        borrador = "Eres un tutor de DHCP.\n\n{{RUTAS}}\n\nEmpieza saludando."
+        with google_falso(respuesta_json({"prompt": borrador})) as (pedidas, _):
+            prompt = temas.generar_prompt_tutor(t)
+        enviado = pedidas[0][2]["contents"][0]["parts"][0]["text"]
+        assert "Hola DHCP." in enviado and "{{RUTAS}}" in enviado and str(raiz) not in enviado  # Gemini no ve rutas
+        assert "Cae en el examen" in enviado and "[00:00] PROFESOR" not in enviado  # los resúmenes, no las transcripciones
+        g, tema = db.grabacion(uno), db.tema(t)
+        rutas = {v / tema["vault_path"], v / g["vault_path"], config.DATA_DIR / g["nota_path"], pdf}
+        assert len(rutas) == 4 and all(f": {r}" in prompt for r in rutas) and "{{RUTAS}}" not in prompt
+        assert prompt.startswith("Eres un tutor de DHCP.") and prompt.endswith("Empieza saludando.")
+        assert db.tema(t)["prompt_tutor"] == prompt and db.tema(t)["prompt_fecha"]
+        # Una ruta que no existe no se pone; si Gemini no deja el hueco, la lista va al final; y el texto sale en inglés
+        pdf.unlink()
+        db.guardar_ajustes({"idioma_resumen": "en"})
+        with google_falso(respuesta_json({"prompt": "You are a tutor."})) as (pedidas, _):
+            prompt = temas.generar_prompt_tutor(t)
+        assert "You are a tutor.\n\nFiles you have to read:\n- Topic note in Obsidian: " in prompt and "pdf" not in prompt.lower()
+        assert "Class 2026-12-01 - Intro DHCP (note in Obsidian): " in prompt
+        assert "Rules" not in pedidas[0][2]["contents"][0]["parts"][0]["text"] and "You have to write a prompt" in \
+            pedidas[0][2]["contents"][0]["parts"][0]["text"]
+        for malo in (respuesta_json({"prompt": " "}), respuesta_json({"otro": "x"}), respuesta_json({"prompt": 3})):
+            with google_falso(malo):
+                try:
+                    temas.generar_prompt_tutor(t)
+                    raise AssertionError("respuesta mala")
+                except config.ErrorBamboo:
+                    pass
+        assert db.tema(t)["prompt_tutor"] == prompt  # lo que falla no pisa el prompt guardado
+
+
+def test_prompts_de_temas():
+    for nombre in ("pdf_tema", "tutor"):
+        es = (config.PROMPTS_DIR / f"{nombre}.txt").read_text(encoding="utf-8")
+        en = (config.PROMPTS_DIR / f"{nombre}.en.txt").read_text(encoding="utf-8")
+        assert re.findall(r"\{\{(\w+)\}\}", es) == re.findall(r"\{\{(\w+)\}\}", en), nombre
+        for marca in (r"(?m)^- ", r"(?m)^\d\. "):
+            assert len(re.findall(marca, es)) == len(re.findall(marca, en)), (nombre, marca)
+        assert "English" in en and not re.search(r"[áéíóúñ¿¡]", en.replace("«", "").replace("»", "")), nombre
+        assert "español" in es and "English" not in es, nombre
+    assert temas.HUECO_RUTAS in (config.PROMPTS_DIR / "tutor.txt").read_text(encoding="utf-8")
 
 
 def test_i18n():

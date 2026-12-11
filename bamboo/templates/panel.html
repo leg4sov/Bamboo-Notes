@@ -21,6 +21,32 @@
 </div>
 {% if materia or grupo_elegido %}<a class="volver" href="/asignaturas">{{ _("← Asignaturas") }}</a>{% endif %}
 
+{% if materia %}
+<section class="temas-asignatura">
+  <h2 class="mes">{{ _("Temas") }}</h2>
+  {% if temas %}
+  <ul class="lista">
+    {% for t in temas %}
+    <li><a class="tarjeta" href="/tema/{{ t.id }}">
+      <span class="icono"></span>
+      <span class="datos">
+        <strong>{{ t.nombre }}</strong>
+        <span class="fila"><span class="chip">{{ clases(t.total) }}</span>{% if t.pdf_path %}<span class="chip">{{ _("PDF") }}</span>{% endif %}{% if t.prompt_tutor %}<span class="chip">{{ _("Tutor") }}</span>{% endif %}</span>
+      </span>
+    </a></li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="secundario">{{ _("Agrupa las clases por tema para estudiarlas juntas, con su PDF y su prompt de tutor.") }}</p>{% endif %}
+  <details class="desplegable nuevo-tema" data-menu>
+    <summary class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>{{ _("Nuevo tema") }}</summary>
+    <form class="caja en-linea" method="post" action="/asignatura/{{ materia.id }}/temas">
+      <input name="nombre" maxlength="80" required placeholder="{{ _("Nombre del tema") }}" aria-label="{{ _("Nombre del tema") }}">
+      <button class="secundaria principal">{{ _("Crear") }}</button>
+    </form>
+  </details>
+</section>
+{% endif %}
+
 {% set vacio = _("Esta asignatura aún no tiene clases.") if materia else _("Este grupo aún no tiene clases.") if grupo_elegido else _h('Todavía no hay clases. <a href="/subir">Sube la primera</a>.') %}
 {% include "_lista_clases.html" %}
 {% endblock %}

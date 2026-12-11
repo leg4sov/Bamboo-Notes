@@ -5,14 +5,15 @@ Reglas, por las normas del vault de Oleg:
   (misma huella sha256); si Oleg la editó, la movió o la borró, no se toca.
 - Nunca se renombra ni se mueve una nota ya exportada: Obsidian solo arregla los enlaces si el cambio se hace en él.
 - Los [[enlaces]] solo apuntan a notas que existen en el momento de escribir, y sin ambigüedad.
-- Las carpetas solo se crean desde los ajustes de la asignatura (nunca al exportar).
+- Las carpetas solo se crean desde los ajustes de la asignatura (nunca al exportar). La única excepción es «Temas»,
+  dentro de la carpeta de la asignatura, que se crea al guardar la primera nota de un tema.
 """
 
 import hashlib
 import json
 import re
 import unicodedata
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from bamboo import config, db, i18n, notes
@@ -21,6 +22,7 @@ from bamboo.speakers import agrupar_turnos, fiables, mmss
 # Las clases solo se guardan en el conocimiento del vault, hasta 3 niveles (04-Knowledge/ASIR/Redes).
 CARPETA_CLASES = "04-Knowledge"
 MAX_NIVELES = 4  # 04-Knowledge/ASIR/Implantacion Web/Clases
+NOTA_PROYECTO = "Bamboo Notes"  # cada clase enlaza la nota de este proyecto en el vault, si existe y es única
 NO_CLASES = {"AI conversations"}  # chats guardados por el hook, no apuntes
 # Notas que no se ofrecen para enlazar: sistema, diario personal y esos chats.
 NO_ENLAZAR = {"00-Core", "06-Journal", *NO_CLASES}
@@ -29,6 +31,7 @@ PLANTILLA_BAMBOO = {"es": Path(__file__).resolve().parent / "plantilla_clase.md"
                     "en": Path(__file__).resolve().parent / "plantilla_clase.en.md"}  # según el idioma del resumen
 ROMPE_ENLACES = re.compile(r"[#^\[\]|]")  # en el nombre de una nota, estos caracteres rompen [[...]]
 CARPETA_DE_CLASES = "Clases"  # dentro de la carpeta de cada asignatura: las notas de clase, aparte de sus temas
+CARPETA_DE_TEMAS = "Temas"    # también dentro de la carpeta de la asignatura: una nota por tema de Bamboo
 MAX_TEMAS = 5
 MAX_CANDIDATAS = 150  # las que se ofrecen a Gemini: con tantas la lista ya no ayuda
 # Palabras que no dicen de qué trata una nota: no bastan para enlazarla (ya sin tildes ni mayúsculas).
@@ -251,7 +254,7 @@ def candidatas(g: dict) -> list[Path] | None:
         return None
     raiz = _raiz()
     exportadas = {raiz / r for r in db.rutas_vault()}
-    notas = {r for r in base.rglob("*.md") if CARPETA_DE_CLASES not in r.relative_to(base).parts[:-1]
+    notas = {r for r in base.rglob("*.md") if not {CARPETA_DE_CLASES, CARPETA_DE_TEMAS} & set(r.relative_to(base).parts[:-1])
              and not any(p.startswith(".") for p in r.relative_to(raiz).parts) and r not in exportadas}
     notas |= {r for r in raiz.joinpath(CARPETA_CLASES).glob("*/*.md")
               if r.stem == r.parent.name and r.parent.name not in NO_ENLAZAR}
@@ -316,7 +319,7 @@ def _temas(g: dict) -> list[Path]:
 
 def enlaces_de(g: dict, indice: dict) -> tuple[list[str], list[str]]:
     """Enlaces de la nota y los que ya no se pueden resolver. En este orden: los manuales (del grupo y de la asignatura),
-    los automáticos (carpetas de arriba y temas) y la clase anterior. Nunca se repite una nota ni se crea ninguna."""
+    los automáticos (carpetas de arriba, la nota del proyecto Bamboo Notes y temas) y la clase anterior. Nunca se repite una nota ni se crea ninguna."""
     lineas, fallos, vistas = [], [], set()
 
     def añadir(ruta: Path, anterior: bool = False) -> None:
@@ -332,7 +335,12 @@ def enlaces_de(g: dict, indice: dict) -> tuple[list[str], list[str]]:
         except config.ErrorBamboo as e:
             fallos.append(str(e))
     if g["carpeta_vault"]:
-        for ruta in [*_de_arriba(g, indice), *_temas(g)]:
+        try:
+            proyecto = [resolver(NOTA_PROYECTO, indice)]
+        except config.ErrorBamboo:
+            proyecto = []  # no existe o hay varias: no se enlaza (nunca se crea)
+        del_tema = [_raiz() / g["tema_vault_path"]] if g.get("tema_vault_path") else []  # su tema de Bamboo, si ya tiene nota
+        for ruta in [*_de_arriba(g, indice), *proyecto, *[r for r in del_tema if r.is_file()], *_temas(g)]:
             try:
                 añadir(ruta)
             except config.ErrorBamboo:
@@ -395,15 +403,36 @@ def estado(g: dict) -> tuple[str, str]:
     return "ok", g["vault_path"]
 
 
-def exportar(grabacion_id: int, nueva: bool = False) -> None:
-    """Escribe o actualiza la nota del vault. nueva=True crea otra aunque ya exista una (botón de la web)."""
+def _destino_a_pisar(n: dict) -> Path:
+    """La ruta de una nota (de clase o de tema) que se va a sobrescribir. Si tenía cambios que no son de Bamboo, antes se
+    copian a data/copias/ para no perderlos."""
+    destino = (_raiz() / n["vault_path"]).resolve()
+    if not destino.is_relative_to(_raiz()) or destino.suffix != ".md":
+        raise config.ErrorBamboo("Esa nota no se puede sobrescribir.")
+    if not destino.parent.is_dir():
+        raise config.ErrorBamboo(f"La carpeta de la nota ya no existe: {Path(n['vault_path']).parent}")
+    if destino.is_file():
+        actual = destino.read_text(encoding="utf-8")
+        if huella(actual) != n["vault_hash"]:  # cambios de Oleg (o de un plugin): copia antes de pisarlos
+            copias = config.DATA_DIR / "copias"
+            copias.mkdir(parents=True, exist_ok=True)
+            (copias / f"{datetime.now():%Y%m%d-%H%M%S} - {destino.name}").write_text(actual, encoding="utf-8")
+    return destino
+
+
+def exportar(grabacion_id: int, nueva: bool = False, sobrescribir: bool = False) -> None:
+    """Escribe o actualiza la nota del vault. nueva=True crea otra aunque ya exista una (botón de la web).
+    sobrescribir=True reescribe la misma nota (mismo nombre y sitio) aunque Oleg la editara o la borrara (botón con
+    aviso). Si tenía cambios que no son de Bamboo, antes se copia a data/copias/ para no perderlos."""
     g = db.grabacion(grabacion_id)
     if not g["carpeta_vault"] or not activo() or not g["resumen_md"]:
         return
     indice = _indice()
     if g["enlaces_auto"] is None:  # sin temas elegidos aún (clase anterior a esto): la regla local, y se guardan
         g = {**g, "enlaces_auto": guardar_temas(g, candidatas(g), None)}
-    if g["vault_path"] and not nueva:
+    if g["vault_path"] and sobrescribir:
+        destino = _destino_a_pisar(g)
+    elif g["vault_path"] and not nueva:
         codigo, _ = estado(g)
         if codigo != "ok":
             return  # editada, movida o borrada por Oleg: no se toca
@@ -420,6 +449,109 @@ def exportar(grabacion_id: int, nueva: bool = False) -> None:
     destino.write_text(texto, encoding="utf-8")
     db.actualizar_grabacion(grabacion_id, vault_path=str(destino.relative_to(_raiz())), vault_hash=huella(texto),
                             enlaces_auto=g["enlaces_auto"])
+
+
+# --- Notas de tema: <asignatura>/Temas/<tema>.md, con las mismas reglas que las clases -----------------------------
+def carpeta_de_temas(t: dict, crear: bool = False) -> Path:
+    """La carpeta «Temas» de la asignatura (dentro de la suya, sin el «Clases» del final). Con crear=True se crea si falta."""
+    destino = carpeta(str(_sin_clases(t["carpeta_vault"]))) / CARPETA_DE_TEMAS
+    if crear:
+        destino.mkdir(exist_ok=True)
+    return destino
+
+
+def idioma_resumen() -> str:
+    """El idioma en que se escribe lo que genera Bamboo para el vault (el del resumen, en Ajustes)."""
+    idioma = db.ajustes().get("idioma_resumen")
+    return idioma if idioma in i18n.IDIOMAS else "es"
+
+
+def enlaces_de_tema(t: dict, indice: dict) -> list[str]:
+    """Como las clases: las notas manuales (grupo y asignatura), la de cada carpeta de arriba (ASIR, la asignatura) y la
+    del proyecto. Solo notas que existen; nunca se crea ninguna."""
+    candidatas, vistas, lineas = [], set(), []
+    for texto in f"{t['enlaces_grupo'] or ''}\n{t['enlaces'] or ''}".splitlines():
+        if texto.strip():
+            try:
+                candidatas.append(resolver(texto, indice))
+            except config.ErrorBamboo:
+                pass
+    try:
+        proyecto = [resolver(NOTA_PROYECTO, indice)]
+    except config.ErrorBamboo:
+        proyecto = []
+    for ruta in [*candidatas, *_de_arriba(t, indice), *proyecto]:
+        if ruta not in vistas:
+            vistas.add(ruta)
+            try:
+                lineas.append(f"- {enlace(ruta, indice)}")
+            except config.ErrorBamboo:
+                pass
+    return lineas
+
+
+def componer_tema(t: dict, indice: dict, idioma: str) -> str:
+    """La nota del tema: su descripción, las clases (enlazadas si tienen nota en el vault), las notas relacionadas y el PDF."""
+    with i18n.como(idioma):
+        clases = sorted((db.grabacion(c["id"]) for c in db.listar(tema_id=t["id"])), key=lambda g: (g["fecha"], g["id"]))
+        lista = []
+        for g in clases:
+            ruta = _raiz() / g["vault_path"] if g["vault_path"] else None
+            try:
+                lista.append(f"- {enlace(ruta, indice)}" if ruta and ruta.is_file() else
+                             f"- {g['fecha']} - {g['titulo'] or i18n.t('Sin título')}")
+            except config.ErrorBamboo:
+                lista.append(f"- {g['fecha']} - {g['titulo'] or i18n.t('Sin título')}")
+        etiquetas = dict.fromkeys(e for e in ("tema", _etiqueta(t["grupo"] or ""), _etiqueta(t["asignatura"])) if e)
+        pdf = i18n.t("Último PDF: {} ({})", f"`{t['pdf_path']}`", t["pdf_fecha"]) if t["pdf_path"] \
+            else i18n.t("(Todavía no se ha generado.)")
+        cabecera = "\n".join([
+            "---", "type: knowledge", f'created: "{(t["creado_en"] or date.today().isoformat())[:10]}"', "source: bamboo-notes",
+            f'subject: "{_campo(t["asignatura"])}"', f'group: "{_campo(t["grupo"] or "")}"', "review: pending", "tags:",
+            *(f"  - {e}" for e in etiquetas), "---"])
+        descripcion = _sin_enlaces(t["descripcion"]) or i18n.t("(Sin descripción todavía: aparece al generar el PDF del tema.)")
+        secciones = [("Clases", "\n".join(lista) or i18n.t("- (ninguna)")),
+                     ("Notas relacionadas", "\n".join(enlaces_de_tema(t, indice)) or i18n.t("- (ninguna)")), ("PDF", pdf)]
+        return "\n\n".join([cabecera, f"# {_sin_enlaces(t['nombre'])}", descripcion,
+                             *(f"## {i18n.t(titulo)}\n\n{cuerpo}" for titulo, cuerpo in secciones)]) + "\n"
+
+
+def exportar_tema(tema_id: int, sobrescribir: bool = False) -> None:
+    """Escribe o actualiza la nota del tema. Mismas reglas que exportar(): se reescribe solo si sigue como la dejó Bamboo;
+    sobrescribir=True la pisa aunque se editara (con copia en data/copias). Crea la carpeta «Temas» con la primera nota.
+    Al crearla o sobrescribirla, las clases del tema se vuelven a escribir para enlazarla (las que Oleg editó, no)."""
+    t = db.tema(tema_id)
+    if not t or not t["carpeta_vault"] or not activo():
+        return
+    indice = _indice()
+    primera = not t["vault_path"]
+    if t["vault_path"] and sobrescribir:
+        destino = _destino_a_pisar(t)
+    elif t["vault_path"]:
+        if estado(t)[0] != "ok":
+            return  # editada, movida o borrada por Oleg: no se toca
+        destino = _raiz() / t["vault_path"]
+    else:
+        base = nombre_nota(t["nombre"])
+        nombre, n = base, 2
+        while nombre.lower() in indice:  # único en todo el vault: así [[nombre]] nunca es ambiguo
+            nombre, n = f"{base} ({n})", n + 1
+        destino = carpeta_de_temas(t, crear=True) / f"{nombre}.md"
+        indice[nombre.lower()] = [destino]
+    texto = componer_tema(t, indice, idioma_resumen())
+    destino.write_text(texto, encoding="utf-8")
+    db.editar_tema(tema_id, vault_path=str(destino.relative_to(_raiz())), vault_hash=huella(texto))
+    if primera or sobrescribir:
+        for c in db.listar(tema_id=tema_id):
+            sincronizar(c["id"])
+
+
+def sincronizar_tema(tema_id: int) -> None:
+    """Como exportar_tema(), pero un fallo del vault nunca estropea lo que se estaba haciendo: se avisa en la web."""
+    try:
+        exportar_tema(tema_id)
+    except (config.ErrorBamboo, OSError) as e:
+        print(f"[tema {tema_id}] vault: {e}", flush=True)
 
 
 def sincronizar(grabacion_id: int) -> None:

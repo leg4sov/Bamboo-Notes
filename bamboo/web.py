@@ -1,6 +1,6 @@
 """La web: acceso con contraseña, subida desde el móvil, panel de clases y vista de cada grabación.
 
-uv run uvicorn bamboo.web:app --host 0.0.0.0 --port 8001      (un solo worker y sin --reload)
+uv run uvicorn bamboo.web:app --host 0.0.0.0 --port 8001      (un solo worker y sin --reload; la red está cerrada hasta que se abre desde el PC)
 """
 
 import asyncio
@@ -25,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from markdown_it import MarkdownIt
 from starlette.requests import ClientDisconnect
 
-from bamboo import config, db, gemini, i18n, notes, pipeline, speakers, vault, worker
+from bamboo import config, db, gemini, i18n, notes, pipeline, red, speakers, temas, vault, worker
 
 AQUI = Path(__file__).resolve().parent
 COOKIE = "bamboo_sesion"
@@ -35,6 +35,7 @@ MAX_VOCABULARIO = 500  # Whisper solo usa unas 220 palabras de pista
 DURACION_SESION_S = 365 * 24 * 3600
 MAX_FORM_BYTES = 10_000
 MAX_NOMBRE = 60
+MAX_TEMA = 80
 MAX_TEXTO = config.MAX_TEXTO  # cabe de sobra en MAX_FORM_BYTES
 ROLES = {"profesor": "Profesor", "alumno": "Alumno", "otro": "Otro"}
 # Colores que se pueden elegir para una voz. Cada uno es una variable de style.css, con su versión clara y oscura.
@@ -113,13 +114,24 @@ app.mount("/static", StaticFiles(directory=AQUI / "static"), name="static")
 async def exigir_sesion(request: Request, siguiente):
     """Todo pide sesión salvo lo de esta lista: una ruta nueva nace protegida."""
     ruta = request.url.path
-    publica = ruta in ("/login", "/healthz") or ruta.startswith("/static/")
+    publica = ruta in ("/login", "/healthz", "/manifest.webmanifest") or ruta.startswith("/static/")
     if not ruta.startswith("/static/"):
         i18n.fijar(db.ajustes().get("idioma"))  # el idioma de la interfaz es un ajuste global
     if not publica and not _iguales(request.cookies.get(COOKIE, ""), _firma()):
         if ruta.startswith("/api/"):
             return JSONResponse({"error": i18n.t("Sesión caducada. Vuelve a entrar.")}, status_code=401)
         return RedirectResponse("/login", status_code=303)
+    return await siguiente(request)
+
+
+@app.middleware("http")
+async def cerrar_la_red(request: Request, siguiente):
+    """El primero de todos (el último en declararse es el más externo): con el acceso desde la red cerrado, lo que no
+    viene del propio PC recibe un 403 mínimo, sin sesión, sin login y sin que se sepa qué hay detrás."""
+    if not red.abierta() and not _es_este_pc(request):
+        en_espanol = request.headers.get("accept-language", "").lower().startswith("es")
+        return PlainTextResponse("Acceso desde la red cerrado" if en_espanol else "Network access is closed",
+                                 status_code=403)
     return await siguiente(request)
 
 
@@ -146,7 +158,18 @@ def error_http(request: Request, e: HTTPException):
 def _pagina(request: Request, plantilla: str, seccion: str, **datos):
     """Una página con sesión: además de sus datos lleva lo que pinta la barra lateral."""
     return plantillas.TemplateResponse(request, plantilla, {
-        "con_sesion": True, "seccion": seccion, "asignaturas": db.asignaturas(), **datos})
+        "con_sesion": True, "seccion": seccion, "asignaturas": db.asignaturas(), "es_pc": _es_este_pc(request),
+        "red": _estado_red(request), **datos})
+
+
+@app.get("/manifest.webmanifest")
+def manifiesto():
+    """Para instalarla como app con su propia ventana (GNOME Web: «Instalar como aplicación web»). Es pública: el navegador la pide sin cookies."""
+    return JSONResponse({
+        "name": "Bamboo Notes", "short_name": "Bamboo", "start_url": "/inicio", "scope": "/", "display": "standalone",
+        "background_color": "#F6F8F3", "theme_color": "#F6F8F3",
+        "icons": [{"src": f"/static/icon-{n}.png", "sizes": f"{n}x{n}", "type": "image/png", "purpose": "any maskable"} for n in (192, 512)],
+    }, media_type="application/manifest+json")
 
 
 @app.get("/healthz")
@@ -262,6 +285,13 @@ def _id_o_none(texto: str) -> int | None:
     return int(texto) if texto.isdecimal() and len(texto) < 10 else None
 
 
+def _id(texto: str, mensaje: str) -> int:
+    n = _id_o_none(texto)
+    if n is None:
+        raise config.ErrorBamboo(mensaje)
+    return n
+
+
 @app.get("/panel")
 def panel(request: Request, asignatura: str = "", grupo: str = ""):
     """Las clases: todas, las de una asignatura o las de un grupo."""
@@ -269,6 +299,7 @@ def panel(request: Request, asignatura: str = "", grupo: str = ""):
     return _pagina(request, "panel.html", "asignaturas" if elegida or grupo_id else "panel",
                    meses=_por_meses(db.listar(elegida, grupo_id=grupo_id)), elegida=elegida,
                    materia=db.asignatura_por_id(elegida) if elegida else None,
+                   temas=db.temas(elegida) if elegida else [],
                    grupo_elegido=db.grupo(grupo_id) if grupo_id else None)
 
 
@@ -316,6 +347,51 @@ def _es_este_pc(request: Request) -> bool:
         return False
 
 
+def _estado_red(request: Request) -> dict:
+    """Lo que dice la barra y Ajustes. La dirección para el móvil solo se enseña en el PC y con el acceso abierto."""
+    abierta = red.abierta()
+    ip = red.direccion() if abierta and _es_este_pc(request) else None
+    puerto = (request.scope.get("server") or (None, 8001))[1]
+    return {"abierta": abierta, "direccion": f"http://{ip}:{puerto}" if ip else None}
+
+
+@app.get("/api/red")
+def estado_red(request: Request):
+    return _estado_red(request)
+
+
+@app.post("/api/latido")
+def latido(request: Request):
+    """Las páginas abiertas en el PC avisan cada 30 s de que siguen ahí; las de otros aparatos no cuentan."""
+    if _es_este_pc(request):
+        red.latido()
+    return _estado_red(request)
+
+
+@app.post("/red")
+def cambiar_red(request: Request, form: dict = Depends(_leer_form)):
+    """Abre o cierra el acceso desde la red. Solo se puede desde el propio PC: el móvil no se abre la puerta a sí mismo."""
+    if not _es_este_pc(request):
+        raise HTTPException(403, "Solo se puede cambiar desde el propio PC.")
+    if form.get("estado") not in ("abrir", "cerrar"):
+        raise config.ErrorBamboo("Estado no válido.")
+    red.abrir() if form["estado"] == "abrir" else red.cerrar()
+    return RedirectResponse(_volver(form.get("volver", "")), status_code=303)
+
+
+@app.post("/ajustes/descargas")
+def guardar_descargas(request: Request, form: dict = Depends(_leer_form)):
+    """La carpeta donde se guardan los PDF de los temas. Es una ruta del PC: solo se cambia desde él. Vacía = la de descargas."""
+    if not _es_este_pc(request):
+        raise HTTPException(403, "Solo se puede cambiar desde el propio PC.")
+    try:
+        texto = form.get("carpeta", "").strip()
+        db.guardar_ajustes({"carpeta_descargas": str(temas.validar_carpeta(texto)) if texto else ""})
+    except config.ErrorBamboo as e:
+        return _pagina_ajustes(request, error=str(e), codigo=400)
+    return RedirectResponse("/ajustes?guardado=1", status_code=303)
+
+
 @app.post("/ajustes/idioma")
 def guardar_idioma(form: dict = Depends(_leer_form)):
     """El idioma de la interfaz. Vale para todos los aparatos, así que se puede cambiar desde cualquiera."""
@@ -341,6 +417,7 @@ def _pagina_ajustes(request: Request, mensaje: str = "", error: str = "", codigo
         request, "ajustes.html", "ajustes", mensaje=mensaje, error=error, local=_es_este_pc(request),
         idioma=i18n.actual(), idiomas_interfaz=list(i18n.IDIOMAS.items()),
         idioma_resumen=a.get("idioma_resumen") if a.get("idioma_resumen") in i18n.IDIOMAS else "es",
+        descargas=a.get("carpeta_descargas", ""), descargas_defecto=str(temas.carpeta_por_defecto()),
         activo=bool(a.get("gemini_activo")), modelo=a.get("gemini_modelo", ""),
         modelos=[(m, m) for m in json.loads(a.get("gemini_modelos", "[]"))],
         claves=[{"n": c[-1], "nombre": i18n.t(nombre), "guardada": c in a} for c, nombre in gemini.CLAVES.items()])
@@ -450,6 +527,7 @@ def ver_grabacion(request: Request, id_: int):
                    idioma=i18n.t(config.IDIOMAS.get(g["idioma"], g["idioma"])), en_marcha=en_marcha,
                    posicion=worker.posicion(id_), vault=_estado_vault(g),
                    gemini_activo="gemini_activo" in db.ajustes(),
+                   opciones_tema=[("", i18n.t("Sin tema")), *((str(t["id"]), t["nombre"]) for t in db.temas(g["asignatura_id"]))],
                    corregidas=sum(bool(s["marca"]) for s in segmentos))
 
 
@@ -739,6 +817,8 @@ def borrar_grabacion(id_: int):
     """Borra la grabación, su audio y su nota de data/. La nota del vault se queda: otras notas pueden enlazarla."""
     g = _editable(id_)
     _borrar(g)
+    if g["tema_id"]:
+        vault.sincronizar_tema(g["tema_id"])  # su lista de clases ya no la lleva
     return RedirectResponse(f"/panel?asignatura={g['asignatura_id']}", status_code=303)
 
 
@@ -776,6 +856,157 @@ def guardar_en_vault(id_: int):
         raise config.ErrorBamboo("Elige antes la carpeta del vault en los ajustes de la asignatura.")
     vault.exportar(id_, nueva=True)
     return RedirectResponse(f"/grabacion/{id_}", status_code=303)
+
+
+@app.post("/grabacion/{id_}/vault/sobrescribir")
+def sobrescribir_en_vault(id_: int):
+    """Botón con aviso: vuelve a escribir la misma nota del vault con lo que hay ahora en Bamboo (voces, frases, resumen)."""
+    g = _editable(id_)
+    if g["estado"] != "listo" or not g["vault_path"]:
+        raise config.ErrorBamboo("Esta clase aún no tiene nota en el vault.")
+    vault.exportar(id_, sobrescribir=True)
+    return RedirectResponse(f"/grabacion/{id_}", status_code=303)
+
+
+# --- Temas: las clases de una asignatura ordenadas por tema, con su PDF y su prompt de tutor -------------------
+def _tema(id_: int) -> dict:
+    t = db.tema(id_)
+    if not t:
+        raise HTTPException(404, "No existe ese tema.")
+    return t
+
+
+def _nombre_tema(form: dict) -> str:
+    nombre = " ".join(form.get("nombre", "").split())[:MAX_TEMA]
+    if not nombre:
+        raise config.ErrorBamboo("Escribe el nombre del tema.")
+    return nombre
+
+
+@app.post("/asignatura/{id_}/temas")
+def crear_tema(id_: int, form: dict = Depends(_leer_form)):
+    """Tema nuevo; si la asignatura tiene carpeta en el vault, se crea también su nota (y la carpeta «Temas», si falta)."""
+    _asignatura(id_)
+    tema_id = db.crear_tema(id_, _nombre_tema(form))
+    vault.sincronizar_tema(tema_id)
+    return RedirectResponse(f"/tema/{tema_id}", status_code=303)
+
+
+def _pagina_tema(request: Request, t: dict, error: str = "", hecho: str = "", codigo: int = 200):
+    clases_del_tema = db.listar(tema_id=t["id"])
+    anadibles = [(str(g["id"]), f"{g['fecha']} · {g['titulo'] or i18n.t('Clase sin título todavía')}"
+                  + (f" ({g['tema']})" if g["tema"] else "")) for g in db.listar(t["asignatura_id"])
+                 if g["tema_id"] != t["id"]]
+    ajustes = db.ajustes()
+    codigo_vault, texto_vault = vault.estado(t)
+    abrir = ""
+    if codigo_vault == "ok":  # abre la nota en Obsidian (en el PC)
+        abrir = "obsidian://open?" + urlencode({"vault": config.VAULT_DIR.name, "file": t["vault_path"]}, quote_via=quote)
+    pdf_existe = bool(t["pdf_path"]) and Path(t["pdf_path"]).is_file()
+    respuesta = _pagina(
+        request, "tema.html", "asignaturas", t=t, elegida=t["asignatura_id"], error=error, hecho=hecho,
+        meses=_por_meses(clases_del_tema), total=len(clases_del_tema),
+        terminadas=len(temas.clases_listas(t["id"])), anadibles=anadibles,
+        gemini_activo=bool(ajustes.get("gemini_activo")), pdf_existe=pdf_existe,
+        vault={"codigo": codigo_vault, "texto": i18n.t(texto_vault), "abrir": abrir},
+        carpeta_pdf=ajustes.get("carpeta_descargas") or str(temas.carpeta_por_defecto()))
+    respuesta.status_code = codigo
+    return respuesta
+
+
+@app.get("/tema/{id_}")
+def ver_tema(request: Request, id_: int, hecho: str = ""):
+    return _pagina_tema(request, _tema(id_), hecho=hecho)
+
+
+@app.post("/tema/{id_}")
+def renombrar_tema(id_: int, form: dict = Depends(_leer_form)):
+    _tema(id_)
+    db.editar_tema(id_, nombre=_nombre_tema(form))
+    vault.sincronizar_tema(id_)  # el título de la nota cambia; su nombre de archivo no (Obsidian no lo sabría arreglar)
+    return RedirectResponse(f"/tema/{id_}", status_code=303)
+
+
+@app.post("/tema/{id_}/borrar")
+def borrar_tema(id_: int):
+    """El tema se va y sus clases se quedan sin tema. Su nota del vault y su PDF se quedan."""
+    t = _tema(id_)
+    db.borrar_tema(id_)
+    return RedirectResponse(f"/panel?asignatura={t['asignatura_id']}", status_code=303)
+
+
+def _clase_a_tema(g: dict, tema_id: int | None) -> None:
+    """Cambia el tema de una clase y deja al día las notas: la de la clase (su enlace) y las de los dos temas (su lista)."""
+    db.poner_tema(g["id"], tema_id)
+    if g["estado"] == "listo":
+        vault.sincronizar(g["id"])
+    for afectado in {g["tema_id"], tema_id} - {None}:
+        vault.sincronizar_tema(afectado)
+
+
+@app.post("/grabacion/{id_}/tema")
+def cambiar_tema_de_clase(id_: int, form: dict = Depends(_leer_form)):
+    g = _grabacion(id_)
+    elegido = form.get("tema", "")
+    tema_id = _id(elegido, "Ese tema no existe.") if elegido else None
+    _clase_a_tema(g, tema_id)
+    return RedirectResponse(f"/grabacion/{id_}", status_code=303)
+
+
+@app.post("/tema/{id_}/clases")
+def anadir_clase_a_tema(id_: int, form: dict = Depends(_leer_form)):
+    _tema(id_)
+    _clase_a_tema(_grabacion(_id(form.get("clase", ""), "Elige una clase.")), id_)
+    return RedirectResponse(f"/tema/{id_}", status_code=303)
+
+
+@app.post("/tema/{id_}/vault")
+def guardar_tema_en_vault(id_: int):
+    t = _tema(id_)
+    if not t["carpeta_vault"]:
+        raise config.ErrorBamboo("Elige antes la carpeta del vault en los ajustes de la asignatura.")
+    vault.exportar_tema(id_)
+    return RedirectResponse(f"/tema/{id_}", status_code=303)
+
+
+@app.post("/tema/{id_}/vault/sobrescribir")
+def sobrescribir_tema_en_vault(id_: int):
+    t = _tema(id_)
+    if not t["vault_path"]:
+        raise config.ErrorBamboo("Este tema aún no tiene nota en el vault.")
+    vault.exportar_tema(id_, sobrescribir=True)
+    return RedirectResponse(f"/tema/{id_}", status_code=303)
+
+
+def _generar(request: Request, id_: int, que: str, hacer, mensaje_error: str):
+    """Los dos botones de Gemini: una petición larga (puede pasar de un minuto), sin repetirse y con el fallo en la página."""
+    t = _tema(id_)
+    try:
+        with temas.ocupado(id_, que):
+            hacer(id_)
+    except config.ErrorBamboo as e:
+        return _pagina_tema(request, t, error=i18n.t(mensaje_error, i18n.t(str(e))), codigo=400)
+    vault.sincronizar_tema(id_)
+    return RedirectResponse(f"/tema/{id_}?hecho={que}", status_code=303)
+
+
+@app.post("/tema/{id_}/pdf")
+def generar_pdf_del_tema(request: Request, id_: int):
+    return _generar(request, id_, "pdf", temas.generar_pdf, "No se pudo generar el PDF: {}")
+
+
+@app.post("/tema/{id_}/prompt")
+def generar_prompt_del_tema(request: Request, id_: int):
+    return _generar(request, id_, "prompt", temas.generar_prompt_tutor, "No se pudo generar el prompt: {}")
+
+
+@app.get("/tema/{id_}/pdf")
+def abrir_pdf_del_tema(id_: int):
+    t = _tema(id_)
+    ruta = Path(t["pdf_path"]) if t["pdf_path"] else None
+    if not ruta or ruta.suffix != ".pdf" or not ruta.is_file():
+        raise HTTPException(404, "El PDF ya no está en esa carpeta.")
+    return FileResponse(ruta, media_type="application/pdf", content_disposition_type="inline", filename=ruta.name)
 
 
 # --- Ajustes de asignatura y de grupo ------------------------------------------------------------

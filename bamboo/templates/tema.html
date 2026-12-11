@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% from "_controles.html" import menu %}
+{% block titulo %}{{ t.nombre }}{% endblock %}
+{% block contenido %}
+<div class="encabezado">
+  <a class="volver" href="/panel?asignatura={{ t.asignatura_id }}">{{ _("← Clases de {}", t.asignatura) }}</a>
+  <div class="titulo-clase">
+    <h1>{{ t.nombre }}</h1>
+    <details class="desplegable" data-menu>
+      <summary class="lapiz" title="{{ _("Cambiar el nombre") }}" aria-label="{{ _("Cambiar el nombre") }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4"/></svg></summary>
+      <form class="caja en-linea" method="post" action="/tema/{{ t.id }}">
+        <input name="nombre" value="{{ t.nombre }}" maxlength="80" required aria-label="{{ _("Nombre del tema") }}">
+        <button class="secundaria principal">{{ _("Guardar") }}</button>
+      </form>
+    </details>
+  </div>
+  <p class="secundario"><span class="punto c-{{ t.color }}"></span> {{ t.asignatura }} • {{ clases(total) }}</p>
+  <div class="acciones">
+    <form method="post" action="/tema/{{ t.id }}/borrar" data-confirmar="{{ _("Se borrará el tema «{}». Sus clases se quedan, sin tema. La nota de Obsidian y el PDF se quedan donde están. ¿Borrar?", t.nombre) }}">
+      <button class="secundaria peligro"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>{{ _("Borrar tema") }}</button>
+    </form>
+  </div>
+</div>
+{% if error %}<p class="aviso mal" role="alert">{{ error }}</p>
+{% elif hecho == "pdf" and t.pdf_path %}<p class="aviso" role="status">{{ _("PDF guardado en {}.", t.pdf_path) }}</p>
+{% elif hecho == "prompt" %}<p class="aviso" role="status">{{ _("Prompt de tutor generado y guardado.") }}</p>{% endif %}
+
+{% set vacio = _("Este tema aún no tiene clases. Añádelas aquí o desde cada clase, con su menú «Tema».") %}
+{% include "_lista_clases.html" %}
+
+{% if anadibles %}
+<form class="en-linea anadir-clase" method="post" action="/tema/{{ t.id }}/clases">
+  {{ menu("clase", anadibles, anadibles[0][0], _("Clase que añadir")) }}
+  <button class="secundaria">{{ _("Añadir al tema") }}</button>
+</form>
+{% endif %}
+
+<div class="bloques bloques-tema">
+  <section class="bloque pila">
+    <h2>{{ _("PDF del tema") }}</h2>
+    <p class="ayuda">{{ _("Gemini hace un PDF explicativo y visual con las clases terminadas del tema, con esquemas, ejemplos y preguntas de repaso. Usa una petición de tu cupo de Gemini.") }}</p>
+    <p class="ayuda">{{ _("Se guarda en {}. Puedes cambiar la carpeta en Ajustes.", carpeta_pdf) }}</p>
+    {% if not gemini_activo %}<p class="aviso mal">{{ _("Activa Gemini en Ajustes para generar esto.") }}</p>
+    {% elif not terminadas %}<p class="ayuda">{{ _("Este tema aún no tiene clases terminadas.") }}</p>{% endif %}
+    <form method="post" action="/tema/{{ t.id }}/pdf" data-generando>
+      <button class="secundaria"{% if not gemini_activo or not terminadas %} disabled{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6"/></svg>{{ _("Generar PDF") }}</button>
+      <p class="ayuda esperando" data-espera hidden>{{ _("Gemini puede tardar uno o dos minutos. No cierres esta página.") }}</p>
+    </form>
+    {% if t.pdf_path %}
+    <div class="vault">
+      {% if pdf_existe %}<p><strong>{{ _("Último PDF:") }}</strong> <a href="/tema/{{ t.id }}/pdf" target="_blank" rel="noopener">{{ _("Abrir") }}</a> • {{ t.pdf_fecha | fecha }}</p>
+      {% else %}<p><strong>{{ _("Último PDF:") }}</strong> {{ _("ya no está en esa carpeta (¿lo moviste o lo borraste?).") }}</p>{% endif %}
+      <p class="ayuda ruta">{{ t.pdf_path }}</p>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="bloque pila">
+    <h2>{{ _("Prompt de tutor") }}</h2>
+    <p class="ayuda">{{ _("Gemini escribe un prompt para pegar en otra IA (por ejemplo, Claude Code en este PC) y que sea tu tutor de este tema. Lleva las rutas de tus notas de Obsidian, de los apuntes de Bamboo y del PDF, para que las lea. Usa una petición de tu cupo de Gemini.") }}</p>
+    {% if not t.pdf_path %}<p class="ayuda">{{ _("Genera antes el PDF (y la nota en Obsidian) para que el prompt también los incluya.") }}</p>{% endif %}
+    {% if not gemini_activo %}<p class="aviso mal">{{ _("Activa Gemini en Ajustes para generar esto.") }}</p>{% endif %}
+    {% if t.prompt_tutor %}
+    <textarea id="prompt-tutor" class="prompt-tutor" readonly rows="12" aria-label="{{ _("Prompt de tutor") }}">{{ t.prompt_tutor }}</textarea>
+    <p class="ayuda">{{ _("Generado el {}.", t.prompt_fecha | fecha) }}</p>
+    {% endif %}
+    <div class="acciones">
+      {% if t.prompt_tutor %}<button type="button" class="secundaria" data-copiar="#prompt-tutor"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><span>{{ _("Copiar") }}</span></button>{% endif %}
+      <form method="post" action="/tema/{{ t.id }}/prompt" data-generando{% if t.prompt_tutor %} data-confirmar="{{ _("Se reemplazará el prompt guardado por uno nuevo. ¿Seguir?") }}"{% endif %}>
+        <button class="secundaria"{% if not gemini_activo or not terminadas %} disabled{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Volver a generar") if t.prompt_tutor else _("Generar prompt") }}</button>
+        <p class="ayuda esperando" data-espera hidden>{{ _("Gemini puede tardar un minuto. No cierres esta página.") }}</p>
+      </form>
+    </div>
+  </section>
+
+  <section class="bloque pila">
+    <h2>{{ _("Obsidian") }}</h2>
+    {% if not t.carpeta_vault %}
+    <p class="ayuda">{{ _("La asignatura no tiene carpeta en el vault. Elígela en sus ajustes para guardar este tema en Obsidian.") }} <a href="/asignatura/{{ t.asignatura_id }}">{{ _("Ajustes de la asignatura") }}</a></p>
+    {% else %}
+    <div class="vault vault-{{ vault.codigo }}">
+      <p><strong>{{ _("Obsidian:") }}</strong>
+        {% if vault.codigo == "ok" %}<a href="{{ vault.abrir }}">{{ vault.texto }}</a>{% else %}{{ vault.texto }}{% endif %}</p>
+      {% if vault.codigo in ("ok", "editada", "falta") %}
+      <form method="post" action="/tema/{{ t.id }}/vault/sobrescribir" data-confirmar="{{ _("Se sobrescribirá la nota del vault «{}» con lo que hay ahora en Bamboo (clases, descripción y PDF).", t.vault_path) }}{% if vault.codigo == "editada" %} {{ _("Perderás lo que cambiaste en Obsidian (se guarda una copia en data/copias).") }}{% endif %} {{ _("¿Sobrescribir?") }}">
+        <button class="secundaria"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>{{ _("Sobrescribir en Obsidian") }}</button>
+      </form>
+      {% endif %}
+      {% if vault.codigo == "pendiente" %}
+      <form method="post" action="/tema/{{ t.id }}/vault"><button class="secundaria">{{ _("Guardar en el vault") }}</button></form>
+      {% endif %}
+    </div>
+    <p class="ayuda">{{ _("La nota va en la carpeta «Temas» de la asignatura y enlaza a sus clases. Cada clase del tema enlaza a esta nota. Si la editas en Obsidian, Bamboo ya no la cambia.") }}</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

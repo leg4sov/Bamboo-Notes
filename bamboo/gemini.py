@@ -102,33 +102,45 @@ def _lista(datos: dict, clave: str) -> list:
     return [x for x in valor if isinstance(x, dict)] if isinstance(valor, list) else []
 
 
-def _generar(prompt: str, clave: str, modelo: str) -> dict:
+def _json(prompt: str, clave: str, modelo: str, esquema: dict, cortada: str) -> tuple[dict, str]:
+    """Una petición con respuesta en JSON según 'esquema'. Devuelve los datos y el modelo que contestó. 'cortada' es el
+    mensaje (con un {} para el motivo) si Google no termina: una respuesta cortada a medias no se acepta."""
     r = _pedir(f"models/{modelo}:generateContent", clave, {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": ESQUEMA}}, ESPERAS_S)
+        "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": esquema}}, ESPERAS_S)
     try:
         bloqueo = r.get("promptFeedback", {}).get("blockReason")
         if bloqueo:
             raise Fallo(f"Google bloqueó el texto ({bloqueo})", otra_clave=False)
         candidato = r["candidates"][0]
         fin = candidato.get("finishReason")
-        if fin != "STOP":  # un resumen cortado a medias no se guarda
-            raise Fallo(f"Google no terminó el resumen ({fin})", otra_clave=fin not in BLOQUEOS)
+        if fin != "STOP":
+            raise Fallo(cortada.format(fin), otra_clave=fin not in BLOQUEOS)
         datos = json.loads("".join(p.get("text", "") for p in candidato["content"]["parts"] if not p.get("thought")))
+        if not isinstance(datos, dict):
+            raise ValueError
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        raise Fallo("Google devolvió una respuesta que no se entiende") from None
+    return datos, str(r.get("modelVersion") or modelo)[:80]
+
+
+def _generar(prompt: str, clave: str, modelo: str) -> dict:
+    datos, usado = _json(prompt, clave, modelo, ESQUEMA, "Google no terminó el resumen ({})")
+    try:
         titulo, resumen, correcciones = datos["titulo"].strip(), datos["resumen"].strip(), datos["correcciones"]
         if not resumen or not isinstance(correcciones, list):
             raise ValueError
-    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+    except (KeyError, TypeError, ValueError, AttributeError):
         raise Fallo("Google devolvió una respuesta que no se entiende") from None
     # Las listas de voces se leen sueltas: una mal formada no tira un buen resumen (speakers las valida entrada a entrada).
     return {"titulo": titulo, "resumen": resumen, "correcciones": correcciones,
             "cambios_voz": _lista(datos, "cambios_voz"), "mover": _lista(datos, "mover"),
             "temas": datos["temas"] if isinstance(datos.get("temas"), list) else None,  # None: Gemini no contestó
-            "modelo": str(r.get("modelVersion") or modelo)[:80]}
+            "modelo": usado}
 
 
-def generar(prompt: str, ajustes: dict) -> dict:
-    """{titulo, resumen, correcciones, cambios_voz, mover, temas, modelo}, probando las claves en orden. Si ninguna puede, Fallo con cada porqué."""
+def _probar_claves(ajustes: dict, pedir) -> dict:
+    """'pedir(clave, modelo)' con cada clave guardada, en orden, hasta que una pueda. Si ninguna, Fallo con cada porqué."""
     claves = [(nombre, ajustes[c]) for c, nombre in CLAVES.items() if ajustes.get(c)]
     if not claves:
         raise Fallo("no hay ninguna clave guardada en Ajustes")
@@ -137,10 +149,24 @@ def generar(prompt: str, ajustes: dict) -> dict:
     motivos = []
     for nombre, clave in claves:
         try:
-            return _generar(prompt, clave, ajustes["gemini_modelo"])
+            return pedir(clave, ajustes["gemini_modelo"])
         except Fallo as e:
             motivos.append(f"clave {nombre}: {e}")
             print(f"Gemini, {motivos[-1]}", flush=True)
             if not e.otra_clave:
                 break
     raise Fallo("; ".join(motivos))
+
+
+def generar(prompt: str, ajustes: dict) -> dict:
+    """{titulo, resumen, correcciones, cambios_voz, mover, temas, modelo}, probando las claves en orden. Si ninguna puede, Fallo con cada porqué."""
+    return _probar_claves(ajustes, lambda clave, modelo: _generar(prompt, clave, modelo))
+
+
+def generar_json(prompt: str, ajustes: dict, esquema: dict, cortada: str) -> dict:
+    """Una respuesta libre en JSON según 'esquema' (el PDF de un tema, su prompt de tutor), con las mismas claves y reintentos.
+    Lleva además "modelo". Quien llama comprueba que los campos que pidió vengan y sean del tipo que espera."""
+    def pedir(clave, modelo):
+        datos, usado = _json(prompt, clave, modelo, esquema, cortada)
+        return {**datos, "modelo": usado}
+    return _probar_claves(ajustes, pedir)
